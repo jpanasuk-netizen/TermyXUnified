@@ -934,6 +934,56 @@ impl Http for UreqHttp {
     }
 }
 
+/// Follow a short link's redirects to its real destination (e.g. `t.co/…` →
+/// `x.com/i/article/…`). Used to expand links in desk post text. Best effort:
+/// returns `None` on any error and never panics.
+pub fn resolve_redirect(url: &str) -> Option<String> {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return None;
+    }
+    let agent = ureq::AgentBuilder::new()
+        .redirects(0)
+        .timeout(Duration::from_secs(5))
+        .timeout_connect(Duration::from_secs(3))
+        .build();
+    let mut current = url.to_string();
+    for _ in 0..6 {
+        // HEAD first (no body download); fall back to GET if HEAD is refused.
+        let response = agent
+            .head(&current)
+            .call()
+            .or_else(|_| agent.get(&current).call());
+        match response {
+            Ok(response) if (300..400).contains(&response.status()) => {
+                let location = response.header("location")?;
+                current = join_url(&current, location);
+            }
+            Ok(response) => return Some(response.get_url().to_string()),
+            Err(ureq::Error::Status(code, response)) if (300..400).contains(&code) => {
+                let location = response.header("location")?;
+                current = join_url(&current, location);
+            }
+            _ => return None,
+        }
+    }
+    Some(current)
+}
+
+fn join_url(base: &str, location: &str) -> String {
+    if location.starts_with("http://") || location.starts_with("https://") {
+        return location.to_string();
+    }
+    if let Some(scheme_end) = base.find("://") {
+        let after = &base[scheme_end + 3..];
+        let host_end = after.find('/').unwrap_or(after.len());
+        let host = &after[..host_end];
+        if location.starts_with('/') {
+            return format!("{}://{}{}", &base[..scheme_end], host, location);
+        }
+    }
+    location.to_string()
+}
+
 #[derive(Default)]
 pub struct MapHttp {
     pub routes: Mutex<HashMap<String, Result<String, String>>>,

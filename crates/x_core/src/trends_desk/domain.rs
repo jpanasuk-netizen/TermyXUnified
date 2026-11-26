@@ -20,6 +20,87 @@ pub const VISIBLE_NAME: &str = "Termy XL";
 pub const GPU_NOTE: &str = "The Termy XL window is drawn with Termy's GPU renderer. An OpenCLI search still waits on the network and the browser bridge; the GPU does not make that search faster.";
 pub const IMAGE_QUOTE_NOTE: &str = "Photos, GIFs, and video on a card, including a quoted tweet, open in Termy. A broken image stays a small placeholder.";
 
+/// X/OpenCLI leaves a few HTML entities in post text (`&amp;`, `&#39;`, …).
+/// Decode them so cards show real characters.
+pub fn decode_entities(input: &str) -> String {
+    if !input.contains('&') {
+        return input.to_string();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < input.len() {
+        if input.as_bytes()[i] == b'&' {
+            if let Some((consumed, ch)) = decode_entity_at(&input[i..]) {
+                out.push(ch);
+                i += consumed;
+                continue;
+            }
+        }
+        let ch = input[i..].chars().next().unwrap_or('\u{fffd}');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn decode_entity_at(s: &str) -> Option<(usize, char)> {
+    let rest = s.strip_prefix('&')?;
+    let semi = rest.find(';')?;
+    let name = &rest[..semi];
+    let ch = match name {
+        "amp" => '&',
+        "lt" => '<',
+        "gt" => '>',
+        "quot" => '"',
+        "apos" | "#39" | "#x27" | "#X27" => '\'',
+        "nbsp" => ' ',
+        "mdash" => '—',
+        "ndash" => '–',
+        "hellip" => '…',
+        "rsquo" => '’',
+        "lsquo" => '‘',
+        "ldquo" => '“',
+        "rdquo" => '”',
+        _ => {
+            let num = name.strip_prefix('#')?;
+            let code = if let Some(hex) = num.strip_prefix(['x', 'X']) {
+                u32::from_str_radix(hex, 16).ok()?
+            } else {
+                num.parse::<u32>().ok()?
+            };
+            char::from_u32(code)?
+        }
+    };
+    // consumed = '&' + name + ';'
+    Some((semi + 2, ch))
+}
+
+#[cfg(test)]
+mod entity_tests {
+    use super::decode_entities;
+
+    #[test]
+    fn decodes_the_entities_opencli_leaves_in() {
+        assert_eq!(decode_entities("math &amp; science"), "math & science");
+        assert_eq!(decode_entities("a &lt;b&gt; c"), "a <b> c");
+        assert_eq!(decode_entities("it&#39;s fine"), "it's fine");
+        assert_eq!(decode_entities("it&#x27;s fine"), "it's fine");
+        assert_eq!(
+            decode_entities("plain text, no entity here"),
+            "plain text, no entity here"
+        );
+        assert_eq!(
+            decode_entities("5 &lt; 6 &amp;&amp; 7 &gt; 6"),
+            "5 < 6 && 7 > 6"
+        );
+        assert_eq!(decode_entities("emoji 🚨 &amp; ok"), "emoji 🚨 & ok");
+        assert_eq!(
+            decode_entities("not an entity &nope; here"),
+            "not an entity &nope; here"
+        );
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourcePost {
     pub id: String,
@@ -74,10 +155,11 @@ impl SourcePost {
     }
 
     fn from_row(value: &Value) -> Option<Self> {
-        let text = first_str(value, &["text", "full_text", "rawContent", "content"])
-            .unwrap_or("")
-            .trim()
-            .to_string();
+        let text = decode_entities(
+            first_str(value, &["text", "full_text", "rawContent", "content"])
+                .unwrap_or("")
+                .trim(),
+        );
         if text.is_empty() {
             return None;
         }

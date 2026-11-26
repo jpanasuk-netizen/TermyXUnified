@@ -6,8 +6,10 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -163,7 +165,8 @@ impl OpenCliDesk {
                 shorten(&redact_secrets(&humanize_error(&error))),
             ),
             Ok(stdout) => match posts_from_stdout(&stdout) {
-                Ok(posts) => {
+                Ok(mut posts) => {
+                    expand_post_links(&mut posts);
                     let posts = rank_topic_posts(posts, topic, None);
                     outcome_from_posts(topic, focus, posts)
                 }
@@ -239,10 +242,11 @@ impl OpenCliDesk {
         cancel: &AtomicBool,
     ) -> Result<Vec<InspectedPost>, String> {
         self.preflight()?;
-        let posts = match self.run(&search_args(query, 8), SEARCH_TIMEOUT, cancel) {
+        let mut posts = match self.run(&search_args(query, 8), SEARCH_TIMEOUT, cancel) {
             Ok(stdout) => posts_from_stdout(&stdout).map_err(|error| error.to_string())?,
             Err(error) => return Err(shorten(&redact_secrets(&humanize_error(&error)))),
         };
+        expand_post_links(&mut posts);
         let mut ranked = posts;
         ranked.sort_by_key(|post| std::cmp::Reverse(post.likes + post.reposts * 3));
         let mut out = Vec::new();
@@ -771,6 +775,76 @@ fn sleep_paced(cancel: &AtomicBool) {
     }
 }
 
+fn link_cache() -> &'static Mutex<HashMap<String, String>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// t.co short links in `text`, in order, de-duplicated. Trailing punctuation
+/// is stripped so a link at the end of a sentence still resolves.
+pub fn short_links(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for token in text.split_whitespace() {
+        let token = token
+            .trim_start_matches(['(', '[', '"', '\''])
+            .trim_end_matches(|c: char| {
+                matches!(c, ')' | ']' | '.' | ',' | ';' | ':' | '"' | '\'')
+            });
+        if (token.starts_with("https://t.co/") || token.starts_with("http://t.co/"))
+            && !out.iter().any(|seen| seen == token)
+        {
+            out.push(token.to_string());
+        }
+    }
+    out
+}
+
+fn resolve_short(url: &str) -> Option<String> {
+    if let Some(hit) = link_cache()
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(url).cloned())
+    {
+        return Some(hit);
+    }
+    let resolved = crate::io::resolve_redirect(url);
+    if let Some(value) = &resolved
+        && let Ok(mut cache) = link_cache().lock()
+    {
+        cache.insert(url.to_string(), value.clone());
+    }
+    resolved
+}
+
+/// Expand t.co links in post text (and quoted text) to their real URL so a
+/// link-only tweet shows where it points instead of `t.co/…`. Best effort:
+/// a link that will not resolve is left untouched, and the work is capped.
+pub fn expand_post_links(posts: &mut [SourcePost]) {
+    let mut budget = 24usize;
+    for post in posts.iter_mut() {
+        for link in short_links(&post.text) {
+            if budget == 0 {
+                return;
+            }
+            budget -= 1;
+            if let Some(real) = resolve_short(&link) {
+                post.text = post.text.replace(&link, &real);
+            }
+        }
+        if let Some(quoted) = post.quoted.as_mut() {
+            for link in short_links(&quoted.text) {
+                if budget == 0 {
+                    return;
+                }
+                budget -= 1;
+                if let Some(real) = resolve_short(&link) {
+                    quoted.text = quoted.text.replace(&link, &real);
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -850,6 +924,17 @@ mod tests {
         assert_eq!(args[0], "twitter");
         assert_eq!(args[1], "search");
         assert!(args.windows(2).any(|pair| pair == ["--window", "background"]));
+    }
+
+    #[test]
+    fn finds_tco_short_links_and_ignores_other_urls() {
+        assert_eq!(
+            short_links("read more https://t.co/XyZ. and https://t.co/XyZ"),
+            vec!["https://t.co/XyZ"]
+        );
+        assert_eq!(short_links("see (https://t.co/AbC)"), vec!["https://t.co/AbC"]);
+        assert!(short_links("https://example.com/x and x.com/y").is_empty());
+        assert!(short_links("no links here").is_empty());
     }
 
     #[test]
