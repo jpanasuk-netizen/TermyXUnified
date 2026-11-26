@@ -24,6 +24,7 @@ impl TrendsDesk {
     pub(crate) fn save_pack_file(&self) {
         if self.writable {
             let _ = save_pack(&self.data_root, &self.pack);
+            termy_x::trends_desk::db::sync_replied(&self.data_root, &self.pack.receipts);
         }
     }
 
@@ -396,6 +397,11 @@ impl TrendsDesk {
     }
 
     pub(crate) fn maybe_refresh(&mut self, cx: &mut Context<Self>) {
+        // Only the app that holds the shared refresh lock drives OpenCLI.
+        // The other app reads the shared reports.
+        if !self.refresh_owner {
+            return;
+        }
         let now = Self::now_unix();
         if !termy_x::trends_desk::should_auto_refresh(
             self.pack.last_refresh,
@@ -897,6 +903,7 @@ fn refresh_button(topic_id: String, cx: &mut Context<TrendsDesk>) -> gpui_kit::A
                 this.pack.last_refresh,
             );
             if pressed.started {
+                this.archive_replied_cards(&topic_id);
                 this.pack.last_refresh = pressed.last_refresh;
                 this.save_pack_file();
                 this.start_run(std::slice::from_ref(&topic_id), cx);

@@ -749,6 +749,20 @@ impl TrendsDesk {
                             let _ = this.store.save_settings(&this.settings);
                             cx.notify();
                         }),
+                    ))
+                    .child(button(
+                        "desk-toggle-refresh",
+                        if self.pack.refresh_on {
+                            "Auto-refresh on"
+                        } else {
+                            "Auto-refresh off"
+                        },
+                        self.pack.refresh_on,
+                        cx.listener(|this, _, _, cx| {
+                            this.pack.refresh_on = !this.pack.refresh_on;
+                            this.save_pack_file();
+                            cx.notify();
+                        }),
                     )),
             )
             .child(self.session.detail.clone())

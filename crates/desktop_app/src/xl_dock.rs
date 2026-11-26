@@ -101,12 +101,24 @@ impl TrendsDesk {
                 }
                 desk.write_frame();
                 termy_x::trends_desk::halt_takes();
+                if let Some(mut chrome) = desk.desk_chrome.take() {
+                    crate::xl_chrome::kill_desk_chrome(&mut chrome);
+                }
                 let mut session = termy_x::trends_desk::DeskSession::running(None);
                 session.shutdown(&mut []);
             });
             let _ = termy_x::trends_desk::quit_dialog_for_agents(0);
             true
         });
+    }
+}
+
+impl Drop for TrendsDesk {
+    fn drop(&mut self) {
+        // Closing the app kills what it started: only our desk Chrome.
+        if let Some(mut chrome) = self.desk_chrome.take() {
+            crate::xl_chrome::kill_desk_chrome(&mut chrome);
+        }
     }
 }
 

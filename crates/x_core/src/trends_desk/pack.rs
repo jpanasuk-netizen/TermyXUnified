@@ -446,6 +446,9 @@ pub struct PackFile {
     /// Generated takes for one tweet, oldest first. The carousel reads this.
     #[serde(default)]
     pub takes: HashMap<String, Vec<SavedTake>>,
+    /// The current/latest take per card. This is what reopening a post shows.
+    #[serde(default)]
+    pub current_takes: HashMap<String, SavedTake>,
     /// Parent status URL to the author's handle, without the @.
     #[serde(default)]
     pub authors: HashMap<String, String>,
@@ -468,7 +471,7 @@ fn default_true() -> bool {
     true
 }
 fn default_refresh_minutes() -> u64 {
-    10
+    15
 }
 fn default_reply_goal() -> u32 {
     super::growth::DEFAULT_REPLY_GOAL
@@ -483,10 +486,11 @@ impl Default for PackFile {
             tone: default_tone(),
             sort_heat: false,
             refresh_on: true,
-            refresh_minutes: 10,
+            refresh_minutes: 15,
             last_refresh: None,
             seen: HashMap::new(),
             takes: HashMap::new(),
+            current_takes: HashMap::new(),
             authors: HashMap::new(),
             reply_goal: default_reply_goal(),
         }

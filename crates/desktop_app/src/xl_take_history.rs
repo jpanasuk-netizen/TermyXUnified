@@ -106,6 +106,14 @@ impl TrendsDesk {
             return;
         };
         self.show_inline_editor(&id, &saved.text);
+        self.pack.current_takes.insert(id.clone(), saved.clone());
+        termy_x::trends_desk::db::save_current(
+            &self.data_root,
+            &id,
+            &saved,
+            termy_x::time::unix_now(),
+        );
+        self.save_pack_file();
         if !saved.tone.trim().is_empty() {
             self.set_pop_tone(&saved.tone);
         }

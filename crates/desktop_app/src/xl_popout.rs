@@ -408,6 +408,16 @@ impl TrendsDesk {
         self.reply_edit = Some(termy_x::draft_edit::ReplyEditor::new(text));
         self.reply_drag = false;
         self.popout = Some(editor);
+        if !text.is_empty() && text != termy_x::trends_desk::DRAFTING_PLACEHOLDER {
+            termy_x::trends_desk::db::save_reply(
+                &self.data_root,
+                id,
+                text,
+                "editing",
+                "",
+                termy_x::time::unix_now(),
+            );
+        }
     }
 
     pub(crate) fn edit_reply_key(
@@ -709,14 +719,21 @@ impl TrendsDesk {
 
     pub(crate) fn open_inline_for(&mut self, id: String, cx: &mut Context<Self>) {
         let existing = self
-            .card_replies
+            .takes
             .get(&id)
-            .map(|phase| phase.text().to_string())
+            .map(|take| take.text.clone())
             .filter(|text| !termy_x::trends_desk::reply_needs_a_take(text))
             .or_else(|| {
-                self.takes
+                self.pack
+                    .current_takes
                     .get(&id)
                     .map(|take| take.text.clone())
+                    .filter(|text| !termy_x::trends_desk::reply_needs_a_take(text))
+            })
+            .or_else(|| {
+                self.card_replies
+                    .get(&id)
+                    .map(|phase| phase.text().to_string())
                     .filter(|text| !termy_x::trends_desk::reply_needs_a_take(text))
             })
             .unwrap_or_default();
@@ -915,6 +932,26 @@ impl TrendsDesk {
         result: TakeDraft,
     ) {
         self.takes.insert(id.to_string(), result.clone());
+        if !result.text.trim().is_empty() {
+            let saved = termy_x::trends_desk::SavedTake {
+                text: result.text.clone(),
+                provider: self.settings.take_provider.clone(),
+                tone: tone.to_string(),
+            };
+            self.pack.current_takes.insert(id.to_string(), saved.clone());
+            let now = termy_x::time::unix_now();
+            termy_x::trends_desk::db::save_take(&self.data_root, id, &saved, now);
+            termy_x::trends_desk::db::save_current(&self.data_root, id, &saved, now);
+            let list = self.pack.takes.entry(id.to_string()).or_default();
+            if !list.iter().any(|take| take.text == saved.text) {
+                list.push(saved);
+            }
+            if list.len() > 20 {
+                let drop = list.len() - 20;
+                list.drain(0..drop);
+            }
+            self.save_pack_file();
+        }
         self.take_generating = false;
         self.take_started = None;
         self.stream_take.clear();

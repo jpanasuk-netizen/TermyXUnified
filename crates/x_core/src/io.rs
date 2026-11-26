@@ -50,6 +50,20 @@ pub trait CommandRunner: Send + Sync {
     ) -> Result<CommandOutput, String> {
         self.run_timeout(program, args, timeout)
     }
+
+    /// Like `run_timeout`, with extra environment variables for the child.
+    /// Trends Desk pins OpenCLI to its own `desk` browser profile this way
+    /// so reads never touch the everyday Chrome. Test doubles ignore the
+    /// environment and keep matching on the argument vector.
+    fn run_env(
+        &self,
+        program: &str,
+        args: &[String],
+        _env: &[(&str, &str)],
+        timeout: Duration,
+    ) -> Result<CommandOutput, String> {
+        self.run_timeout(program, args, timeout)
+    }
 }
 
 pub struct SystemRunner;
@@ -80,6 +94,16 @@ impl CommandRunner for SystemRunner {
     ) -> Result<CommandOutput, String> {
         self.execute(program, args, timeout, false)
     }
+
+    fn run_env(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(&str, &str)],
+        timeout: Duration,
+    ) -> Result<CommandOutput, String> {
+        self.execute_env(program, args, env, timeout, true)
+    }
 }
 
 impl SystemRunner {
@@ -90,9 +114,23 @@ impl SystemRunner {
         timeout: Duration,
         silence_opencli: bool,
     ) -> Result<CommandOutput, String> {
+        self.execute_env(program, args, &[], timeout, silence_opencli)
+    }
+
+    fn execute_env(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &[(&str, &str)],
+        timeout: Duration,
+        silence_opencli: bool,
+    ) -> Result<CommandOutput, String> {
         let resolved =
             resolve_program(program).ok_or_else(|| format!("command not found: {program}"))?;
         let mut command = command_for(&resolved, args);
+        for (key, value) in env {
+            command.env(key, value);
+        }
         hide_console(&mut command);
         // OpenCLI's owned window is visible unless `--window background`
         // or this minimizer parks it. Native click/key input is refused
@@ -127,7 +165,6 @@ fn is_opencli_program(program: &str) -> bool {
 /// own X window has these titles too, so callers only auto-track windows
 /// that were *not* open when the call started (plus the parked
 /// about:blank placeholder, which is the automation window's idle state).
-#[allow(dead_code)] // used by the Windows sweep + tests
 fn is_automation_title(title: &str) -> bool {
     title == "about:blank - Google Chrome"
         || title == "about:blank"
@@ -135,6 +172,45 @@ fn is_automation_title(title: &str) -> bool {
         || title == "Home / X - Google Chrome"
         || title.ends_with(" / X - Google Chrome")
         || (title.starts_with("x.com") && title.ends_with("- Google Chrome"))
+}
+
+/// Which Chrome windows a desk call may minimize: only windows it owns —
+/// created during the call (missing from `baseline`) and either already
+/// tracked by id or showing an automation title. A window open before the
+/// call, or any non-automation window, is never returned. Pure so the
+/// own-windows-only rule is covered by a test.
+pub fn windows_to_minimize(
+    baseline: &[isize],
+    current: &[(isize, String)],
+    tracked: &[isize],
+) -> Vec<isize> {
+    current
+        .iter()
+        .filter(|(hwnd, _)| !baseline.contains(hwnd))
+        .filter(|(hwnd, title)| tracked.contains(hwnd) || is_automation_title(title))
+        .map(|(hwnd, _)| *hwnd)
+        .collect()
+}
+
+#[cfg(test)]
+mod own_window_tests {
+    use super::*;
+
+    #[test]
+    fn only_new_windows_we_own_are_minimized() {
+        let baseline = vec![10isize, 11];
+        let current = vec![
+            (10isize, "X - Google Chrome".to_string()),
+            (12isize, "X - Google Chrome".to_string()),
+            (13isize, "Inbox - Google Chrome".to_string()),
+            (14isize, "about:blank - Google Chrome".to_string()),
+        ];
+        let mut got = windows_to_minimize(&baseline, &current, &[]);
+        got.sort();
+        assert_eq!(got, vec![12, 14]);
+        assert!(windows_to_minimize(&baseline, &current, &[13]).contains(&13));
+        assert!(!windows_to_minimize(&baseline, &current, &[10]).contains(&10));
+    }
 }
 
 /// Keeps OpenCLI's Chrome automation window minimized while a command
@@ -188,10 +264,11 @@ impl OpencliSilence {
         if let Some(watcher) = self.watcher.take() {
             let _ = watcher.join();
         }
-        // Final sweep: park whatever the call left behind, minimized.
+        // Final sweep: minimize only windows this call tracked as its own.
+        // A window that existed before the call is never touched.
         let tracked = self.tracked.lock().expect("tracked").clone();
-        for (hwnd, title) in chrome_windows() {
-            if tracked.contains(&hwnd) || title == "about:blank - Google Chrome" {
+        for (hwnd, _title) in chrome_windows() {
+            if tracked.contains(&hwnd) {
                 minimize_window(hwnd);
             }
         }
@@ -225,23 +302,25 @@ impl OpencliSilence {
     fn finish(self) {}
 }
 
-/// One sweep: minimize the parked placeholder and any *new* Chrome
-/// window showing an automation title (a window the call itself created).
+/// One sweep: minimize only windows this desk call created (absent from
+/// the baseline and either already tracked or showing an automation
+/// title). Jeremy's own windows — anything open before the call — are
+/// never minimized, closed, or focused.
 #[cfg(windows)]
 fn silence_sweep(baseline: &[isize], tracked: &Arc<Mutex<Vec<isize>>>) {
-    for (hwnd, title) in chrome_windows() {
-        let mut tracked = tracked.lock().expect("tracked");
-        let known = tracked.contains(&hwnd);
-        if known
-            || title == "about:blank - Google Chrome"
-            || (!baseline.contains(&hwnd) && is_automation_title(&title))
+    let current = chrome_windows();
+    let owned = {
+        let tracked = tracked.lock().expect("tracked");
+        windows_to_minimize(baseline, &current, &tracked)
+    };
+    for hwnd in owned {
         {
-            if !known {
+            let mut tracked = tracked.lock().expect("tracked");
+            if !tracked.contains(&hwnd) {
                 tracked.push(hwnd);
             }
-            drop(tracked);
-            minimize_window(hwnd);
         }
+        minimize_window(hwnd);
     }
 }
 

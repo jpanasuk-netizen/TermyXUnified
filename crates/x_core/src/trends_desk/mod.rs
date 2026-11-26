@@ -9,6 +9,7 @@ mod autoscroll;
 mod cards;
 mod carousel;
 mod dankoe;
+pub mod db;
 mod desk_cmd;
 mod domain;
 mod fetch;
@@ -79,9 +80,10 @@ pub use domain::{
     reply_dry_run_args, search_query, shift_index, slug_id, surface_after_nav, topic_id_ok,
 };
 pub use fetch::{
-    DraftPrep, InspectedPost, InspectedReply, OpenCliDesk, SEARCH_TIMEOUT, SessionState,
-    SessionStatus, engage_opencli, handoff_draft_to_termy_x, post_reply_opencli, prepare_draft,
-    prepare_draft_file, refuse_unsafe_cli_name, run_topics, search_args,
+    DESK_PROFILE, DraftPrep, InspectedPost, InspectedReply, OpenCliDesk, SEARCH_TIMEOUT,
+    SessionState, SessionStatus, desk_profile, desk_profile_missing, engage_opencli,
+    handoff_draft_to_termy_x, post_reply_opencli, prepare_draft, prepare_draft_file,
+    refuse_unsafe_cli_name, run_topics, search_args,
 };
 pub use grok_take::{
     GrokModel, bind_grok_model, bind_grok_stream, parse_grok_models, refresh_grok_models,

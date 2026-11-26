@@ -54,6 +54,9 @@ pub(crate) struct ColumnUi {
     pub(crate) tags: Vec<(String, ChangeTag)>,
 }
 
+/// One clear prompt for the one-time desk Chrome setup.
+const DESK_SETUP_PROMPT: &str = "Desk Chrome isn't connected yet. Launch the desk Chrome, install the OpenCLI extension, and sign in to X there once. Reads stay off your everyday Chrome.";
+
 pub struct TrendsDesk {
     focus_handle: FocusHandle,
     pub(crate) search_focus: FocusHandle,
@@ -116,6 +119,12 @@ pub struct TrendsDesk {
     pub(crate) session: SessionStatus,
     generation: u64,
     cancel: Arc<AtomicBool>,
+    /// Held while this app owns the shared desk refresh loop. The other app
+    /// (XL or Unified) is refused and reads the shared reports instead.
+    pub(crate) refresh_lock: Option<crate::xl_refresh_lock::RefreshLock>,
+    pub(crate) refresh_owner: bool,
+    /// The desk Chrome this app launched. Only this instance is killed on exit.
+    pub(crate) desk_chrome: Option<std::process::Child>,
     pub(crate) busy: bool,
     started: bool,
     pub(crate) frame: DeskFrame,
@@ -241,7 +250,7 @@ impl TrendsDesk {
         };
         let hermes_key_text = config.hermes_api_key.clone();
         let dk = xl_loop::LoopUi::load(&data_root, writable);
-        Self {
+        let mut desk = Self {
             focus_handle: cx.focus_handle(),
             search_focus: cx.focus_handle(),
             options,
@@ -307,6 +316,9 @@ impl TrendsDesk {
             },
             generation: 0,
             cancel: Arc::new(AtomicBool::new(false)),
+            refresh_lock: None,
+            refresh_owner: false,
+            desk_chrome: None,
             busy: false,
             started: false,
             frame,
@@ -344,7 +356,36 @@ impl TrendsDesk {
             draft_busy: HashSet::new(),
             draft_errors: HashMap::new(),
             dk,
+        };
+        for (id, take) in desk.pack.current_takes.clone() {
+            desk.takes.insert(
+                id,
+                termy_x::trends_desk::TakeDraft {
+                    text: take.text,
+                    source: "saved",
+                    note: String::new(),
+                    variants: Vec::new(),
+                },
+            );
         }
+        for (id, take) in termy_x::trends_desk::db::load_current(&desk.data_root) {
+            desk.takes.insert(
+                id,
+                termy_x::trends_desk::TakeDraft {
+                    text: take.text,
+                    source: "saved",
+                    note: String::new(),
+                    variants: Vec::new(),
+                },
+            );
+        }
+        let receipts = desk.pack.receipts.clone();
+        for column in &mut desk.columns {
+            column.view.posts.retain(|post| {
+                !termy_x::trends_desk::card_is_posted(&receipts, &post.id, &post.url)
+            });
+        }
+        desk
     }
 
     fn client(&self) -> OpenCliDesk {
@@ -356,6 +397,20 @@ impl TrendsDesk {
             return;
         }
         self.started = true;
+        // One refresh loop only: the first app to start takes the shared
+        // lock; the other reads the shared reports. Launch our own desk
+        // Chrome (hidden, minimized, off-screen) so reads never touch the
+        // everyday Chrome.
+        let lock = crate::xl_refresh_lock::RefreshLock::try_acquire(&self.data_root);
+        self.refresh_owner = lock.is_some();
+        self.refresh_lock = lock;
+        self.desk_chrome = crate::xl_chrome::launch_desk_chrome();
+        if !self.refresh_owner {
+            termy_x::trends_desk::append_desk_log(
+                &self.data_root,
+                "refresh lock held by another app; this window reads the shared reports",
+            );
+        }
         self.fetch_empty_subjects(cx);
         self.spawn_probe(cx);
         self.spawn_daily(cx);
@@ -366,6 +421,9 @@ impl TrendsDesk {
     }
 
     fn fetch_empty_subjects(&mut self, cx: &mut Context<Self>) {
+        if !self.refresh_owner {
+            return;
+        }
         let ids: Vec<String> = self
             .columns
             .iter()
@@ -393,6 +451,9 @@ impl TrendsDesk {
                     .iter()
                     .any(|column| !column.view.posts.is_empty() || column.cached.is_some());
                 desk.session = status;
+                if termy_x::trends_desk::desk_profile_missing(&desk.session.detail) {
+                    desk.action_note = DESK_SETUP_PROMPT.into();
+                }
                 if desk.session.state == SessionState::ProbeFailed {
                     termy_x::trends_desk::append_desk_log(
                         &desk.data_root,
@@ -457,6 +518,49 @@ impl TrendsDesk {
             .map(|column| column.topic.id.clone())
             .collect();
         self.start_run(&ids, cx);
+    }
+
+    /// Move already-replied ("gold") cards out of a column into History, so a
+    /// Refresh shows fresh content to reply to. Called before start_run.
+    pub(crate) fn archive_replied_cards(&mut self, topic_id: &str) {
+        let receipts = self.pack.receipts.clone();
+        let focus = self.settings.focus.clone();
+        let mut posted = Vec::new();
+        let mut query = String::new();
+        if let Some(column) = self
+            .columns
+            .iter_mut()
+            .find(|column| column.topic.id == topic_id)
+        {
+            let (moved, kept): (Vec<_>, Vec<_>) =
+                std::mem::take(&mut column.view.posts)
+                    .into_iter()
+                    .partition(|post| {
+                        termy_x::trends_desk::card_is_posted(&receipts, &post.id, &post.url)
+                    });
+            column.view.posts = kept;
+            posted = moved;
+            query = column.topic.desc.clone();
+        }
+        if posted.is_empty() {
+            return;
+        }
+        let now = termy_x::time::unix_now();
+        for post in &posted {
+            termy_x::trends_desk::db::save_archived(&self.data_root, topic_id, post, now);
+        }
+        self.history.insert(
+            0,
+            termy_x::trends_desk::StoredReport {
+                file: format!("replied-archive-{topic_id}-{now}"),
+                topic_id: topic_id.to_string(),
+                fetched_at_unix: now,
+                query,
+                focus,
+                markdown: "Replied (gold) cards moved to History on Refresh.".to_string(),
+                posts: posted,
+            },
+        );
     }
 
     pub(crate) fn start_run(&mut self, ids: &[String], cx: &mut Context<Self>) {
@@ -569,6 +673,7 @@ impl TrendsDesk {
         outcomes: Vec<RunOutcome>,
         saved: Vec<Option<termy_x::trends_desk::StoredReport>>,
     ) {
+        let receipts = self.pack.receipts.clone();
         for (outcome, written) in outcomes.into_iter().zip(saved) {
             let Some(column) = self
                 .columns
@@ -583,7 +688,25 @@ impl TrendsDesk {
                 .map(|report| report.posts.iter().map(|post| post.url.clone()).collect())
                 .unwrap_or_default();
             column.view = column_from_outcome(&outcome, column.cached.as_ref());
+            if outcome.kind == OutcomeKind::Error
+                && termy_x::trends_desk::desk_profile_missing(&outcome.message)
+            {
+                self.action_note = DESK_SETUP_PROMPT.into();
+            }
             if outcome.kind == OutcomeKind::Fresh {
+                column.view.posts.retain(|post| {
+                    !termy_x::trends_desk::card_is_posted(&receipts, &post.id, &post.url)
+                });
+                let now = termy_x::time::unix_now();
+                termy_x::trends_desk::db::save_posts(&self.data_root, &column.view.posts, now);
+                termy_x::trends_desk::db::save_run(
+                    &self.data_root,
+                    &outcome.topic_id,
+                    &column.view.query,
+                    "fresh",
+                    column.view.posts.len(),
+                    now,
+                );
                 let urls: Vec<String> = outcome.posts.iter().map(|post| post.url.clone()).collect();
                 column.tags = termy_x::trends_desk::diff_urls(&previous_urls, &urls);
                 if let Some(report) = written {

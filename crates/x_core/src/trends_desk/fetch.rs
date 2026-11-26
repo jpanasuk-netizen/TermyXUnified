@@ -26,6 +26,34 @@ use super::parse::{ParseError, posts_from_stdout};
 pub const SEARCH_TIMEOUT: Duration = Duration::from_secs(120);
 pub const WHOAMI_TIMEOUT: Duration = Duration::from_secs(25);
 
+/// The OpenCLI browser profile the desk uses. Every desk call pins this
+/// profile so reads run in the dedicated desk Chrome and never touch
+/// Jeremy's everyday Chrome. It never falls back to the default profile.
+pub const DESK_PROFILE: &str = "desk";
+
+/// The desk profile name, overridable for ops/tests.
+pub fn desk_profile() -> String {
+    std::env::var("TERMY_XL_OPENCLI_PROFILE")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| DESK_PROFILE.to_string())
+}
+
+/// True when OpenCLI reports the desk profile is not connected/available.
+/// The desk then skips the refresh and shows the one-time setup prompt
+/// instead of silently routing to the everyday Chrome.
+pub fn desk_profile_missing(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("not connected")
+        || lower.contains("no such profile")
+        || lower.contains("multiple browser bridge profiles")
+        || (lower.contains("profile")
+            && (lower.contains("not found")
+                || lower.contains("offline")
+                || lower.contains("stale")))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionState {
     Missing,
@@ -263,11 +291,23 @@ impl OpenCliDesk {
         if cancel.load(Ordering::Relaxed) {
             return Err("cancelled".into());
         }
+        // Every desk read is pinned to the desk browser profile and asks
+        // for a background window, so it never opens or focuses anything in
+        // the everyday Chrome, and never falls back to the default profile.
+        let profile = desk_profile();
+        let mut desk_args = args.to_vec();
+        desk_args.push("--window".into());
+        desk_args.push("background".into());
         if let Some(dir) = &self.hermes_dir {
-            return run_hermes(dir, args, timeout, cancel);
+            return run_hermes(dir, &desk_args, &profile, timeout, cancel);
         }
         refuse_unsafe_cli_name(&self.bin)?;
-        let output = self.runner.run_timeout(&self.bin, args, timeout)?;
+        let output = self.runner.run_env(
+            &self.bin,
+            &desk_args,
+            &[("OPENCLI_PROFILE", profile.as_str())],
+            timeout,
+        )?;
         if cancel.load(Ordering::Relaxed) {
             return Err("cancelled".into());
         }
@@ -412,7 +452,13 @@ pub fn post_reply_opencli(
         "-f".into(),
         "json".into(),
     ];
-    let output = runner.run_timeout(bin, &args, Duration::from_secs(180))?;
+    let profile = desk_profile();
+    let output = runner.run_env(
+        bin,
+        &args,
+        &[("OPENCLI_PROFILE", profile.as_str())],
+        Duration::from_secs(180),
+    )?;
     if output.status != 0 {
         let combined = format!("{}\n{}", output.stdout, output.stderr);
         return Err(shorten(&redact_secrets(&humanize_error(&combined))));
@@ -454,7 +500,13 @@ pub fn engage_opencli(
         "-f".into(),
         "json".into(),
     ];
-    let output = runner.run_timeout(bin, &args, Duration::from_secs(60))?;
+    let profile = desk_profile();
+    let output = runner.run_env(
+        bin,
+        &args,
+        &[("OPENCLI_PROFILE", profile.as_str())],
+        Duration::from_secs(60),
+    )?;
     if output.status != 0 {
         let combined = format!("{}\n{}", output.stdout, output.stderr);
         return Err(shorten(&redact_secrets(&humanize_error(&combined))));
@@ -554,6 +606,7 @@ fn hermes_ready(dir: &Path) -> bool {
 fn run_hermes(
     dir: &Path,
     args: &[String],
+    profile: &str,
     timeout: Duration,
     cancel: &AtomicBool,
 ) -> Result<String, String> {
@@ -570,6 +623,7 @@ fn run_hermes(
     command
         .arg("./node_modules/@jackwener/opencli/dist/src/main.js")
         .args(args)
+        .env("OPENCLI_PROFILE", profile)
         .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -781,6 +835,34 @@ mod tests {
             args.iter().filter(|arg| arg.contains("legal news")).count(),
             1
         );
+    }
+
+    #[test]
+    fn reads_pin_the_desk_profile_and_a_background_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = ScriptedRunner::new();
+        runner.script("opencli", &["twitter", "search"], envelope(sample_posts()));
+        let desk =
+            OpenCliDesk::new(&config(dir.path()), Arc::new(runner.clone())).with_hermes_dir(None);
+        let _ = desk.run_topic(&Topic::law(), "AI", &AtomicBool::new(false));
+        let calls = runner.calls.lock().unwrap();
+        let (_program, args) = &calls[0];
+        assert_eq!(args[0], "twitter");
+        assert_eq!(args[1], "search");
+        assert!(args.windows(2).any(|pair| pair == ["--window", "background"]));
+    }
+
+    #[test]
+    fn desk_profile_offline_is_detected() {
+        assert!(desk_profile_missing(
+            "Default browser profile \"desk\" is not connected and multiple profiles are available"
+        ));
+        assert!(desk_profile_missing("no such profile: desk"));
+        assert!(desk_profile_missing(
+            "Multiple Browser Bridge profiles are connected; choose one with --profile."
+        ));
+        assert!(!desk_profile_missing("rate limited by upstream"));
+        assert_eq!(desk_profile(), "desk");
     }
 
     #[test]
