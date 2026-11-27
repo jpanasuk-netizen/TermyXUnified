@@ -299,6 +299,13 @@ impl TrendsDesk {
                 Nav::Vault,
             ))
             .child(nav_button(
+                "desk-nav-playbook",
+                "Playbook",
+                current == Surface::Playbook,
+                cx,
+                Nav::Playbook,
+            ))
+            .child(nav_button(
                 "desk-nav-settings",
                 "Settings",
                 current == Surface::Settings,

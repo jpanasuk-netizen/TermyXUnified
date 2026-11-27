@@ -27,6 +27,8 @@ pub(crate) struct LoopUi {
     pub(crate) pick: MapPick,
     pub(crate) input: String,
     pub(crate) vault: ViralVault,
+    pub(crate) playbook: termy_x::trends_desk::PlaybookProgress,
+    pub(crate) open_step: Option<u8>,
     pub(crate) busy: HashSet<String>,
     pub(crate) note: String,
     flags: RefCell<Option<FlagCache>>,
@@ -40,6 +42,7 @@ impl LoopUi {
         Self {
             map: load_content_map(root),
             vault: load_vault(root),
+            playbook: termy_x::trends_desk::load_playbook(root),
             ..Self::default()
         }
     }
@@ -104,6 +107,18 @@ impl TrendsDesk {
         }
         if let Err(error) = save_vault(&self.data_root, &self.dk.vault) {
             self.dk.note = format!("Vault save failed: {error}");
+        }
+    }
+
+    pub(crate) fn save_playbook_file(&mut self) {
+        if !self.writable {
+            self.dk.note = "The data folder is read-only. The playbook was not saved.".into();
+            return;
+        }
+        if let Err(error) =
+            termy_x::trends_desk::save_playbook(&self.data_root, &self.dk.playbook)
+        {
+            self.dk.note = format!("Playbook save failed: {error}");
         }
     }
 
@@ -400,3 +415,6 @@ impl TrendsDesk {
 
 #[path = "xl_loop_view.rs"]
 mod view;
+
+#[path = "xl_playbook_view.rs"]
+mod playbook_view;

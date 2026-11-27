@@ -6,6 +6,7 @@
 
 mod agents;
 mod autoscroll;
+mod brand_playbook;
 mod cards;
 mod carousel;
 mod dankoe;
@@ -162,6 +163,10 @@ pub use takes::{
     provider_kind, provider_label, provider_model, resume_takes, retain_grok_jobs, run_take_chain,
     run_take_chain_with, settle_variants, specific_transport_error, take_chain_order, take_spawns,
     takes_halted, verify_status, with_grok_stub,
+};
+pub use brand_playbook::{
+    BRAND_PLAYBOOK, PLAYBOOK_FILE, PlaybookProgress, PlaybookStep, load_playbook, playbook_file,
+    playbook_status_line, save_playbook,
 };
 pub use formats::{
     CONTENT_FORMATS, ContentFormat, FormatGuard, active_take_format, bind_take_format,

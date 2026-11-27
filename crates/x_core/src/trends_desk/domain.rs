@@ -1177,6 +1177,7 @@ pub enum Surface {
     Draft,
     ContentMap,
     Vault,
+    Playbook,
     Settings,
 }
 
@@ -1188,6 +1189,7 @@ pub enum Nav {
     Draft,
     ContentMap,
     Vault,
+    Playbook,
     Settings,
 }
 
@@ -1206,6 +1208,7 @@ pub fn surface_after_nav(_current: Surface, nav: Nav) -> Surface {
         Nav::Draft => Surface::Draft,
         Nav::ContentMap => Surface::ContentMap,
         Nav::Vault => Surface::Vault,
+        Nav::Playbook => Surface::Playbook,
         Nav::Settings => Surface::Settings,
     }
 }

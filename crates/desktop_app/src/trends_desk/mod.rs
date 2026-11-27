@@ -1555,6 +1555,7 @@ impl Render for TrendsDesk {
                             Surface::Draft => self.draft_view(cx),
                             Surface::ContentMap => self.content_map_view(cx),
                             Surface::Vault => self.vault_view(cx),
+                            Surface::Playbook => self.playbook_view(cx),
                             Surface::Settings => self.settings_view(cx),
                         });
                     body
