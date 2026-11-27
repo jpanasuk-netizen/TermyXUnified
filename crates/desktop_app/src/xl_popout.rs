@@ -72,6 +72,7 @@ impl TrendsDesk {
             tools = tools.child(variant_chip(panel_tone_name(tone), index, cx));
         }
         tools = tools.child(self.hook_cycle_chip(cx));
+        tools = tools.child(self.format_cycle_chip(cx));
         if status.contains("Vyce direct") {
             tools = tools.child(box_button(
                 "desk-vyce-direct",
@@ -797,6 +798,7 @@ impl TrendsDesk {
         }
         self.ensure_hook_choice(&id);
         let chosen_hook = self.hook_choice;
+        let chosen_format = self.format_choice;
         let tone = termy_x::trends_desk::panel_tone_name(termy_x::trends_desk::TakeTone::parse(
             &self.pack.tone,
         ))
@@ -864,6 +866,18 @@ impl TrendsDesk {
                     chosen_hook,
                     &popping_tx,
                 );
+                let preferred_formats = analysis
+                    .as_ref()
+                    .map(|item| item.formats.clone())
+                    .unwrap_or_default();
+                let (_format_guard, format_msg) = termy_x::trends_desk::bind_take_format_for_post(
+                    &tone,
+                    &preferred_formats,
+                    chosen_format,
+                );
+                if let Some(msg) = format_msg {
+                    let _ = popping_tx.send(msg);
+                }
                 let result = if fallback {
                     termy_x::trends_desk::run_take_fallback(
                         provider, &config, &post, &http, &tone, true,

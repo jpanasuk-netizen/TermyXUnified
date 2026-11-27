@@ -16,6 +16,31 @@ use termy_x::trends_desk::{
     replied_badge, save_pack,
 };
 
+/// Card ids and post URLs that are "done": already replied ("gold"), or
+/// already handled with a saved take. Done cards do not belong in the live
+/// columns — they are swept to History on Refresh and on startup.
+pub(crate) fn done_ids_urls(
+    pack: &termy_x::trends_desk::PackFile,
+    takes: &std::collections::HashMap<String, termy_x::trends_desk::TakeDraft>,
+) -> (std::collections::HashSet<String>, std::collections::HashSet<String>) {
+    let mut ids = std::collections::HashSet::new();
+    let mut urls = std::collections::HashSet::new();
+    for mark in &pack.receipts {
+        ids.insert(mark.card_id.clone());
+        urls.insert(mark.url.clone());
+    }
+    for id in takes.keys() {
+        ids.insert(id.clone());
+    }
+    for id in pack.current_takes.keys() {
+        ids.insert(id.clone());
+    }
+    for id in pack.takes.keys() {
+        ids.insert(id.clone());
+    }
+    (ids, urls)
+}
+
 impl TrendsDesk {
     pub(crate) fn load_pack_file(&self) -> PackFile {
         load_pack(&self.data_root)

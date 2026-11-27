@@ -161,6 +161,9 @@ pub struct TrendsDesk {
     pub(crate) hook_choice: Option<u8>,
     pub(crate) hook_picks: Vec<u8>,
     pub(crate) hook_picks_for: String,
+    pub(crate) format_choice: Option<u8>,
+    pub(crate) format_picks: Vec<u8>,
+    pub(crate) format_picks_for: String,
     pub(crate) stream_take: String,
     pub(crate) more_take: bool,
     pub(crate) draft_busy: HashSet<String>,
@@ -351,6 +354,9 @@ impl TrendsDesk {
             hook_choice: None,
             hook_picks: Vec::new(),
             hook_picks_for: String::new(),
+            format_choice: None,
+            format_picks: Vec::new(),
+            format_picks_for: String::new(),
             stream_take: String::new(),
             more_take: false,
             draft_busy: HashSet::new(),
@@ -379,10 +385,10 @@ impl TrendsDesk {
                 },
             );
         }
-        let receipts = desk.pack.receipts.clone();
+        let (done_ids, done_urls) = crate::xl_pack::done_ids_urls(&desk.pack, &desk.takes);
         for column in &mut desk.columns {
             column.view.posts.retain(|post| {
-                !termy_x::trends_desk::card_is_posted(&receipts, &post.id, &post.url)
+                !done_ids.contains(&post.id) && !done_urls.contains(&post.url)
             });
         }
         desk
@@ -520,12 +526,13 @@ impl TrendsDesk {
         self.start_run(&ids, cx);
     }
 
-    /// Move already-replied ("gold") cards out of a column into History, so a
-    /// Refresh shows fresh content to reply to. Called before start_run.
+    /// Move done cards out of a column into History, so a Refresh shows fresh
+    /// content to reply to. "Done" = already replied ("gold"), or already
+    /// handled with a saved take. Called before start_run.
     pub(crate) fn archive_replied_cards(&mut self, topic_id: &str) {
-        let receipts = self.pack.receipts.clone();
+        let (done_ids, done_urls) = crate::xl_pack::done_ids_urls(&self.pack, &self.takes);
         let focus = self.settings.focus.clone();
-        let mut posted = Vec::new();
+        let mut done = Vec::new();
         let mut query = String::new();
         if let Some(column) = self
             .columns
@@ -536,29 +543,30 @@ impl TrendsDesk {
                 std::mem::take(&mut column.view.posts)
                     .into_iter()
                     .partition(|post| {
-                        termy_x::trends_desk::card_is_posted(&receipts, &post.id, &post.url)
+                        done_ids.contains(&post.id) || done_urls.contains(&post.url)
                     });
             column.view.posts = kept;
-            posted = moved;
+            done = moved;
             query = column.topic.desc.clone();
         }
-        if posted.is_empty() {
+        if done.is_empty() {
             return;
         }
         let now = termy_x::time::unix_now();
-        for post in &posted {
+        for post in &done {
             termy_x::trends_desk::db::save_archived(&self.data_root, topic_id, post, now);
         }
         self.history.insert(
             0,
             termy_x::trends_desk::StoredReport {
-                file: format!("replied-archive-{topic_id}-{now}"),
+                file: format!("done-archive-{topic_id}-{now}"),
                 topic_id: topic_id.to_string(),
                 fetched_at_unix: now,
                 query,
                 focus,
-                markdown: "Replied (gold) cards moved to History on Refresh.".to_string(),
-                posts: posted,
+                markdown: "Replied (gold) and already-taken cards moved to History on Refresh."
+                    .to_string(),
+                posts: done,
             },
         );
     }
@@ -673,7 +681,7 @@ impl TrendsDesk {
         outcomes: Vec<RunOutcome>,
         saved: Vec<Option<termy_x::trends_desk::StoredReport>>,
     ) {
-        let receipts = self.pack.receipts.clone();
+        let (done_ids, done_urls) = crate::xl_pack::done_ids_urls(&self.pack, &self.takes);
         for (outcome, written) in outcomes.into_iter().zip(saved) {
             let Some(column) = self
                 .columns
@@ -695,7 +703,7 @@ impl TrendsDesk {
             }
             if outcome.kind == OutcomeKind::Fresh {
                 column.view.posts.retain(|post| {
-                    !termy_x::trends_desk::card_is_posted(&receipts, &post.id, &post.url)
+                    !done_ids.contains(&post.id) && !done_urls.contains(&post.url)
                 });
                 let now = termy_x::time::unix_now();
                 termy_x::trends_desk::db::save_posts(&self.data_root, &column.view.posts, now);

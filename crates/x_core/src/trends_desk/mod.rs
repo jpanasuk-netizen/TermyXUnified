@@ -13,6 +13,7 @@ pub mod db;
 mod desk_cmd;
 mod domain;
 mod fetch;
+mod formats;
 mod grok_take;
 mod growth;
 mod hermes_draft;
@@ -161,6 +162,12 @@ pub use takes::{
     provider_kind, provider_label, provider_model, resume_takes, retain_grok_jobs, run_take_chain,
     run_take_chain_with, settle_variants, specific_transport_error, take_chain_order, take_spawns,
     takes_halted, verify_status, with_grok_stub,
+};
+pub use formats::{
+    CONTENT_FORMATS, ContentFormat, FormatGuard, active_take_format, bind_take_format,
+    bind_take_format_for_post, format_by_id, format_catalog_brief, format_picks_msg,
+    format_prompt_line, next_format_id, parse_format_ids, parse_format_picks_msg,
+    recommend_formats,
 };
 pub use viral_hooks::{
     HookGuard, VIRAL_HOOKS, ViralHook, active_take_hook, bind_take_hook, bind_take_hook_for_post,

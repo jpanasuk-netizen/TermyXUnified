@@ -144,6 +144,20 @@ impl TrendsDesk {
         .into_any_element()
     }
 
+    pub(crate) fn format_cycle_chip(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        button(
+            SharedString::from("desk-format-cycle"),
+            self.format_button_label(),
+            false,
+            cx.listener(move |this, _, _, cx| {
+                this.cycle_selected_format(cx);
+                cx.stop_propagation();
+                cx.notify();
+            }),
+        )
+        .into_any_element()
+    }
+
     pub(crate) fn hook_button_label(&self) -> String {
         match self.hook_choice.and_then(termy_x::trends_desk::hook_by_id) {
             Some(hook) => format!("Hook {:02} ▸ {}", hook.id, hook.name),
@@ -167,6 +181,52 @@ impl TrendsDesk {
         self.hook_picks_for = post_id.to_string();
         let keep = self.hook_choice.filter(|id| self.hook_picks.contains(id));
         self.hook_choice = keep.or_else(|| self.hook_picks.first().copied());
+        self.ensure_format_choice(post_id);
+    }
+
+    pub(crate) fn format_button_label(&self) -> String {
+        match self
+            .format_choice
+            .and_then(termy_x::trends_desk::format_by_id)
+        {
+            Some(item) => format!("Format {:02} ▸ {}", item.id, item.name),
+            None => "Format ▸".into(),
+        }
+    }
+
+    pub(crate) fn ensure_format_choice(&mut self, post_id: &str) {
+        let preferred = termy_x::trends_desk::cached_analysis(post_id)
+            .map(|analysis| analysis.formats)
+            .unwrap_or_default();
+        let tone = termy_x::trends_desk::panel_tone_name(termy_x::trends_desk::TakeTone::parse(
+            &self.pack.tone,
+        ));
+        self.format_picks = termy_x::trends_desk::recommend_formats(tone, &preferred);
+        self.format_picks_for = post_id.to_string();
+        let keep = self
+            .format_choice
+            .filter(|id| self.format_picks.contains(id));
+        self.format_choice = keep.or_else(|| self.format_picks.first().copied());
+    }
+
+    pub(crate) fn cycle_selected_format(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.popout.as_ref().map(|pop| pop.card_id.clone()) else {
+            self.action_note = "Open a post first.".into();
+            return;
+        };
+        self.ensure_format_choice(&id);
+        self.format_choice =
+            termy_x::trends_desk::next_format_id(self.format_choice, &self.format_picks);
+        if let Some(item) = self
+            .format_choice
+            .and_then(termy_x::trends_desk::format_by_id)
+        {
+            self.action_note = format!(
+                "Format {:02} {}: rewriting the take…",
+                item.id, item.name
+            );
+        }
+        self.request_another_take(cx);
     }
 
     pub(crate) fn cycle_selected_hook(&mut self, cx: &mut Context<Self>) {
@@ -187,6 +247,12 @@ impl TrendsDesk {
             self.hook_choice = Some(choice);
             self.hook_picks = picks;
             self.hook_picks_for = card_id;
+            return;
+        }
+        if let Some((choice, picks)) = termy_x::trends_desk::parse_format_picks_msg(&msg) {
+            self.format_choice = Some(choice);
+            self.format_picks = picks;
+            self.format_picks_for = card_id;
             return;
         }
         if msg.starts_with("Why it's popping:") {

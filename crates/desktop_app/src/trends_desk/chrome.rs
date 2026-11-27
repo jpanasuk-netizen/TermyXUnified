@@ -258,7 +258,7 @@ impl TrendsDesk {
             .py(px(8.0))
             .child(nav_button(
                 "desk-nav-columns",
-                "Columns",
+                "Reply Feed",
                 current == Surface::Columns,
                 cx,
                 Nav::Columns,
@@ -360,7 +360,7 @@ impl TrendsDesk {
                 .map(|report| report.markdown.clone())
                 .collect::<Vec<_>>(),
         );
-        let mut list = div().flex().flex_col().gap(px(8.0)).child(button(
+        let mut list = div().flex().flex_col().gap(px(10.0)).child(button(
             "desk-history-copy-all",
             "Copy all",
             false,
@@ -371,56 +371,41 @@ impl TrendsDesk {
             }),
         ));
         if self.history.is_empty() {
-            list = list.child("No saved reports yet. A failed run does not write one.");
+            return list
+                .child("No saved reports yet. A failed run does not write one.")
+                .into_any_element();
         }
-        for (index, report) in self.history.iter().enumerate() {
-            let picked = self.list_pick.as_deref() == Some(&format!("history:{index}"));
-            let markdown = report.markdown.clone();
-            let copy_text = markdown.clone();
-            list = list.child(
-                div()
-                    .id(SharedString::from(format!("desk-history-{index}")))
-                    .p(px(10.0))
-                    .rounded(px(10.0))
-                    .bg(rgb(if picked { 0x2a1020 } else { 0x16161e }))
-                    .border_1()
-                    .border_color(rgb(if picked { 0xff4fa3 } else { 0x3a3a3c }))
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            this.list_pick = Some(format!("history:{index}"));
-                            this.action_note = "Selected a history entry. Ctrl+C copies it.".into();
-                            cx.notify();
-                        }),
-                    )
-                    .child(format!(
-                        "{} · {} · cached file {}",
-                        report.topic_id, report.query, report.file
-                    ))
-                    .child(
-                        div()
-                            .whitespace_normal()
-                            .text_size(px(13.0))
-                            .child(markdown),
-                    )
-                    .child(button(
-                        SharedString::from(format!("desk-history-copy-{index}")),
-                        "Copy",
-                        false,
-                        cx.listener(move |this, _, _, cx| {
-                            this.copy_text(&copy_text, cx);
-                            this.list_pick = Some(format!("history:{index}"));
-                            this.action_note = termy_x::trends_desk::copied_mark().into();
-                            cx.stop_propagation();
-                            cx.notify();
-                        }),
-                    )),
-            );
+        // The same cards as the Reply Feed, sourced from the saved reports,
+        // de-duplicated (newest report first) and capped so the list stays
+        // light. Each card shows its saved take/reply response.
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut cards: Vec<gpui_kit::AnyElement> = Vec::new();
+        'reports: for report in &self.history {
+            for post in &report.posts {
+                if !seen.insert(post.id.clone()) {
+                    continue;
+                }
+                if cards.len() >= 40 {
+                    break 'reports;
+                }
+                cards.push(
+                    div()
+                        .w(px(340.0))
+                        .min_w(px(0.0))
+                        .child(self.tweet_card(post, &[], 340.0, cx))
+                        .into_any_element(),
+                );
+            }
         }
+        list = list.child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_start()
+                .gap(px(12.0))
+                .children(cards),
+        );
         list.into_any_element()
     }
 
