@@ -55,6 +55,36 @@ pub const TEXT_BASE: f32 = 14.0;
 pub const TEXT_LG: f32 = 16.0;
 pub const TEXT_XL: f32 = 20.0;
 
+/// Modern X/Twitter-style UI face. gpui takes one family plus an explicit
+/// fallback list (`Font::fallbacks`), so this is the primary name; the list
+/// below is what the text system falls through to if it is missing.
+pub const UI_FONT: &str = "Segoe UI Variable Text";
+pub const UI_FONT_FALLBACKS: &[&str] = &[
+    "Segoe UI",
+    "Inter",
+    "SF Pro Text",
+    "Helvetica Neue",
+    "Arial",
+];
+/// Monospace kept for code-like surfaces (agent output, logs).
+pub const MONO_FONT: &str = "JetBrains Mono";
+pub const MONO_FONT_FALLBACKS: &[&str] = &["Cascadia Mono", "Consolas", "SF Mono", "Menlo"];
+
+fn with_fallbacks(mut font: gpui_kit::Font, fallbacks: &[&str]) -> gpui_kit::Font {
+    font.fallbacks = Some(gpui_kit::FontFallbacks::from_fonts(
+        fallbacks.iter().map(|name| (*name).to_string()).collect(),
+    ));
+    font
+}
+
+pub fn ui_font() -> gpui_kit::Font {
+    with_fallbacks(gpui_kit::font(UI_FONT), UI_FONT_FALLBACKS)
+}
+
+pub fn mono_font() -> gpui_kit::Font {
+    with_fallbacks(gpui_kit::font(MONO_FONT), MONO_FONT_FALLBACKS)
+}
+
 // ─── Spacing / Geometry ────────────────────────────────────────────────────
 pub const RADIUS_SM: f32 = 6.0;
 pub const RADIUS_MD: f32 = 10.0;

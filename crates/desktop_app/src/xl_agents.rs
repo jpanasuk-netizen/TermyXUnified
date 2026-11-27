@@ -682,6 +682,7 @@ impl TrendsDesk {
                         self.scroll_pane(termy_x::trends_desk::PANE_AGENT, cx)
                             .h(px(96.0))
                             .text_size(px(12.0))
+                            .font(crate::trends_desk::design::mono_font())
                             .whitespace_normal()
                             .child(scroll),
                     )

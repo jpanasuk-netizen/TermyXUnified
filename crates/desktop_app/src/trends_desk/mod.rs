@@ -1530,7 +1530,8 @@ impl Render for TrendsDesk {
             .flex()
             .flex_col()
             .bg(rgb(0x070b14))
-            .text_color(rgb(0xe5e5ea));
+            .text_color(rgb(0xe5e5ea))
+            .font(crate::trends_desk::design::ui_font());
         if width <= DOCK_WIDTH + 8.0 {
             root = root.items_center().justify_center().child(self.xl_mark(cx));
         } else {
