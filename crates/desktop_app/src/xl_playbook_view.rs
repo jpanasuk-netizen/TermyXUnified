@@ -3,7 +3,7 @@
 
 use gpui_kit::{
     Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
-    StatefulInteractiveElement, div, px, rgb,
+    div, px, rgb,
 };
 use termy_x::trends_desk::{BRAND_PLAYBOOK, playbook_status_line};
 
@@ -17,9 +17,11 @@ impl TrendsDesk {
         let mut cards = div().flex().flex_col().gap(px(10.0));
         for step in BRAND_PLAYBOOK {
             let done = progress.step_done(step);
-            let open = self.dk.open_step == Some(step.index);
+            let open = self.dk.open_all_steps || self.dk.open_step == Some(step.index);
             let complete = done == step.actions.len();
             let step_id = step.index;
+            let step_title = step.title;
+            let step_summary = step.summary;
             let mut card = panel()
                 .w_full()
                 .border_color(rgb(if complete { AC_OK } else { BD_FOCUS }))
@@ -40,6 +42,7 @@ impl TrendsDesk {
                                 .on_mouse_down(
                                     gpui_kit::MouseButton::Left,
                                     cx.listener(move |this, _, _, cx| {
+                                        this.dk.open_all_steps = false;
                                         this.dk.open_step = if this.dk.open_step == Some(step_id) {
                                             None
                                         } else {
@@ -118,9 +121,18 @@ impl TrendsDesk {
                         .text_color(rgb(AC_GOLD))
                         .child(format!("Action step: {}", step.action_step)),
                 );
+                card = card.child(button(
+                    SharedString::from(format!("desk-playbook-studio-{step_id}")),
+                    "Write post from this step →",
+                    false,
+                    cx.listener(move |this, _, _, cx| {
+                        this.open_studio_from_playbook(step_id, step_title, step_summary, cx);
+                    }),
+                ));
             }
             cards = cards.child(card);
         }
+        let all_open = self.dk.open_all_steps;
         div()
             .flex()
             .flex_col()
@@ -137,10 +149,17 @@ impl TrendsDesk {
                     .gap(px(8.0))
                     .child(button(
                         "desk-playbook-all",
-                        "Open all steps",
-                        false,
+                        if all_open {
+                            "Collapse all steps"
+                        } else {
+                            "Open all steps"
+                        },
+                        all_open,
                         cx.listener(|this, _, _, cx| {
-                            this.dk.open_step = Some(1);
+                            this.dk.open_all_steps = !this.dk.open_all_steps;
+                            if this.dk.open_all_steps {
+                                this.dk.open_step = None;
+                            }
                             cx.notify();
                         }),
                     ))

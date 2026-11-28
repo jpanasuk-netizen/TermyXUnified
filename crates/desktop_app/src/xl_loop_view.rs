@@ -83,9 +83,30 @@ impl TrendsDesk {
             .flex()
             .flex_col()
             .gap(px(10.0))
-            .child(heading("Content Map · Dan Koe step 1"))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(heading("Content Map · Your X Strategy"))
+                    .child(button(
+                        "desk-map-starter",
+                        if map.topics.is_empty() {
+                            "Load Starter Map"
+                        } else {
+                            "Reset to Starter Map"
+                        },
+                        map.topics.is_empty(),
+                        cx.listener(|this, _, _, cx| {
+                            this.load_starter_map();
+                            cx.notify();
+                        }),
+                    )),
+            )
             .child(muted(
-                "Every post is a step from Point A to Point B. Pick 2-3 broad topics, 3-5 subtopics each, and 3-5 post ideas per subtopic. Saved in the Termy XL data folder only.",
+                "What this is for: define who you help (Point A → Point B) and your 2–3 core topics so you never stare at a blank box. Pick an idea and click 'Studio →' to draft a ready-to-publish post.",
             ))
             .child(muted(map_status_line(map)))
             .children((!self.dk.note.is_empty()).then(|| {
@@ -224,6 +245,14 @@ impl TrendsDesk {
                                 .child(format!("• {}", idea.text)),
                         )
                         .child(button(
+                            SharedString::from(format!("desk-map-idea-studio-{t}-{s}-{i}")),
+                            "Studio →",
+                            false,
+                            cx.listener(move |this, _, _, cx| {
+                                this.open_studio_from_idea(t, s, i, cx);
+                            }),
+                        ))
+                        .child(button(
                             SharedString::from(format!("desk-map-idea-draft-{t}-{s}-{i}")),
                             if drafted { "Drafted ✓" } else { "Draft it" },
                             drafted,
@@ -268,6 +297,7 @@ impl TrendsDesk {
             let id = post.id.clone();
             let url = post.url.clone();
             let saved = vault.contains(&post.id, &post.url);
+            let remix_post = (*post).clone();
             flagged = flagged.child(
                 panel()
                     .w(px(400.0))
@@ -315,6 +345,14 @@ impl TrendsDesk {
                                     let _ = webbrowser::open(&url);
                                     this.action_note = "Opened in browser.".into();
                                     cx.notify();
+                                }),
+                            ))
+                            .child(button(
+                                SharedString::from(format!("desk-vault-flag-remix-{}", post.id)),
+                                "Remix in Studio",
+                                false,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.open_studio_from_post(&remix_post, false, "", cx);
                                 }),
                             )),
                     ),
@@ -381,6 +419,7 @@ impl TrendsDesk {
         let url = entry.url.clone();
         let ai_id = id.clone();
         let del_id = id.clone();
+        let remix_entry = entry.clone();
         panel()
             .w(px(460.0))
             .child(
@@ -416,6 +455,14 @@ impl TrendsDesk {
                         cx.listener(move |this, _, _, cx| {
                             this.ai_reasons(ai_id.clone(), cx);
                             cx.notify();
+                        }),
+                    ))
+                    .child(button(
+                        SharedString::from(format!("desk-vault-remix-{id}")),
+                        "Remix in Studio",
+                        false,
+                        cx.listener(move |this, _, _, cx| {
+                            this.open_studio_remix_vault(&remix_entry, cx);
                         }),
                     ))
                     .child(button(

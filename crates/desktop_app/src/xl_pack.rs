@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_kit::{
     AppContext, ClipboardItem, Context, InteractiveElement, IntoElement, Keystroke, MouseButton,
-    ParentElement, StatefulInteractiveElement, Styled, Window, div, px, rgb,
+    ParentElement, Styled, Window, div, px, rgb,
 };
 
 use crate::trends_desk::{ColumnUi, TrendsDesk, button, page_button};
@@ -17,8 +17,8 @@ use termy_x::trends_desk::{
 };
 
 /// Card ids and post URLs that are "done": already replied ("gold"), or
-/// already handled with a saved take. Done cards do not belong in the live
-/// columns — they are swept to History on Refresh and on startup.
+/// already handled with a confirmed non-empty take. Failed receipts or
+/// empty/failed takes never hide posts from Reply Feed.
 pub(crate) fn done_ids_urls(
     pack: &termy_x::trends_desk::PackFile,
     takes: &std::collections::HashMap<String, termy_x::trends_desk::TakeDraft>,
@@ -26,17 +26,27 @@ pub(crate) fn done_ids_urls(
     let mut ids = std::collections::HashSet::new();
     let mut urls = std::collections::HashSet::new();
     for mark in &pack.receipts {
-        ids.insert(mark.card_id.clone());
-        urls.insert(mark.url.clone());
+        if mark.status == "confirmed" {
+            ids.insert(mark.card_id.clone());
+            if !mark.url.trim().is_empty() {
+                urls.insert(mark.url.clone());
+            }
+        }
     }
-    for id in takes.keys() {
-        ids.insert(id.clone());
+    for (id, take) in takes {
+        if take.source != "pending" && !take.text.trim().is_empty() {
+            ids.insert(id.clone());
+        }
     }
-    for id in pack.current_takes.keys() {
-        ids.insert(id.clone());
+    for (id, take) in &pack.current_takes {
+        if !take.text.trim().is_empty() {
+            ids.insert(id.clone());
+        }
     }
-    for id in pack.takes.keys() {
-        ids.insert(id.clone());
+    for (id, hist) in &pack.takes {
+        if hist.iter().any(|t| !t.text.trim().is_empty()) {
+            ids.insert(id.clone());
+        }
     }
     (ids, urls)
 }
@@ -51,6 +61,51 @@ impl TrendsDesk {
             let _ = save_pack(&self.data_root, &self.pack);
             termy_x::trends_desk::db::sync_replied(&self.data_root, &self.pack.receipts);
         }
+    }
+
+    /// Move done cards out of a column into History, so a Refresh shows fresh
+    /// content to reply to. "Done" = already confirmed ("gold"), or already
+    /// handled with a non-empty take. Called before start_run.
+    pub(crate) fn archive_replied_cards(&mut self, topic_id: &str) {
+        let (done_ids, done_urls) = done_ids_urls(&self.pack, &self.takes);
+        let focus = self.settings.focus.clone();
+        let mut done = Vec::new();
+        let mut query = String::new();
+        if let Some(column) = self
+            .columns
+            .iter_mut()
+            .find(|column| column.topic.id == topic_id)
+        {
+            let (moved, kept): (Vec<_>, Vec<_>) =
+                std::mem::take(&mut column.view.posts)
+                    .into_iter()
+                    .partition(|post| {
+                        done_ids.contains(&post.id) || done_urls.contains(&post.url)
+                    });
+            column.view.posts = kept;
+            done = moved;
+            query = column.topic.desc.clone();
+        }
+        if done.is_empty() {
+            return;
+        }
+        let now = termy_x::time::unix_now();
+        for post in &done {
+            termy_x::trends_desk::db::save_archived(&self.data_root, topic_id, post, now);
+        }
+        self.history.insert(
+            0,
+            termy_x::trends_desk::StoredReport {
+                file: format!("done-archive-{topic_id}-{now}"),
+                topic_id: topic_id.to_string(),
+                fetched_at_unix: now,
+                query,
+                focus,
+                markdown: "Confirmed replies and handled cards moved to History on Refresh."
+                    .to_string(),
+                posts: done,
+            },
+        );
     }
 
     pub(crate) fn now_unix() -> i64 {
@@ -248,6 +303,7 @@ impl TrendsDesk {
                 }
             ));
         let mut rows = vec![
+            ("studio".into(), "Create Post · X Growth Studio".into()),
             ("hits".into(), "Hit List".into()),
             ("receipts".into(), "Receipts".into()),
             ("heat".into(), "Sort by heat".into()),
@@ -317,6 +373,7 @@ impl TrendsDesk {
             self.save_pack_file();
         } else {
             match action {
+                "studio" => self.surface = termy_x::trends_desk::Surface::PostStudio,
                 "hits" => self.board = "hits".into(),
                 "receipts" => self.board = "receipts".into(),
                 "termy" => self.board = "termy".into(),
@@ -447,6 +504,7 @@ impl TrendsDesk {
             .map(|column| column.topic.id.clone())
             .or_else(|| self.columns.first().map(|column| column.topic.id.clone()));
         if let Some(id) = id {
+            self.archive_replied_cards(&id);
             self.start_run(std::slice::from_ref(&id), cx);
         }
     }
@@ -936,4 +994,83 @@ fn refresh_button(topic_id: String, cx: &mut Context<TrendsDesk>) -> gpui_kit::A
             cx.stop_propagation();
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::done_ids_urls;
+    use std::collections::HashMap;
+    use termy_x::trends_desk::{PackFile, ReplyMark, SavedTake, TakeDraft};
+
+    #[test]
+    fn done_ids_skips_failed_receipts_and_empty_or_pending_takes() {
+        let mut pack = PackFile::default();
+        pack.receipts.push(ReplyMark {
+            card_id: "failed-card".into(),
+            url: "https://x.com/a/status/1".into(),
+            at_unix: 10,
+            status: "failed".into(),
+            text: "oops".into(),
+            parent_id: "failed-card".into(),
+            parent_url: String::new(),
+            reply_id: String::new(),
+            reply_url: String::new(),
+        });
+        pack.receipts.push(ReplyMark {
+            card_id: "ok-card".into(),
+            url: "https://x.com/a/status/2".into(),
+            at_unix: 11,
+            status: "confirmed".into(),
+            text: "nice".into(),
+            parent_id: "ok-card".into(),
+            parent_url: String::new(),
+            reply_id: String::new(),
+            reply_url: String::new(),
+        });
+        pack.current_takes.insert(
+            "empty-saved".into(),
+            SavedTake {
+                text: "   ".into(),
+                provider: "agy".into(),
+                tone: "Smart".into(),
+            },
+        );
+        let mut takes = HashMap::new();
+        takes.insert(
+            "pending-card".into(),
+            TakeDraft {
+                text: "partial".into(),
+                source: "pending",
+                note: String::new(),
+                variants: Vec::new(),
+            },
+        );
+        takes.insert(
+            "failed-take".into(),
+            TakeDraft {
+                text: "".into(),
+                source: "agy",
+                note: "error".into(),
+                variants: Vec::new(),
+            },
+        );
+        takes.insert(
+            "done-take".into(),
+            TakeDraft {
+                text: "Real reply".into(),
+                source: "agy",
+                note: "ok".into(),
+                variants: Vec::new(),
+            },
+        );
+        let (ids, urls) = done_ids_urls(&pack, &takes);
+        assert!(ids.contains("ok-card"));
+        assert!(urls.contains("https://x.com/a/status/2"));
+        assert!(ids.contains("done-take"));
+        assert!(!ids.contains("failed-card"));
+        assert!(!urls.contains("https://x.com/a/status/1"));
+        assert!(!ids.contains("pending-card"));
+        assert!(!ids.contains("failed-take"));
+        assert!(!ids.contains("empty-saved"));
+    }
 }

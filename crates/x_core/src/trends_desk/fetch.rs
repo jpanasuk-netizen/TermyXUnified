@@ -197,7 +197,7 @@ impl OpenCliDesk {
         };
         match crate::reply_guy::fetch_posts(&http, &token, &query, sort, super::TREG_DESK_LIMIT) {
             Ok(fetched) => {
-                let mut posts: Vec<SourcePost> = fetched
+                let posts: Vec<SourcePost> = fetched
                     .posts
                     .into_iter()
                     .map(|post| {
@@ -430,6 +430,52 @@ pub fn handoff_draft_to_termy_x(text: &str, reply_to: Option<&str>) -> Result<St
     Ok(draft.id)
 }
 
+fn run_opencli_bg_json(
+    bin: &str,
+    runner: &dyn CommandRunner,
+    args: &[String],
+    budget: Duration,
+) -> Result<String, String> {
+    let profile = desk_profile();
+    let output = runner.run_env(
+        bin,
+        args,
+        &[("OPENCLI_PROFILE", profile.as_str())],
+        budget,
+    )?;
+    if output.status != 0 {
+        let combined = format!("{}\n{}", output.stdout, output.stderr);
+        return Err(shorten(&redact_secrets(&humanize_error(&combined))));
+    }
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(output.stdout.trim())
+        && let Err(error) = super::parse::unwrap_opencli_data(value)
+    {
+        return Err(shorten(&redact_secrets(&error.to_string())));
+    }
+    Ok(output.stdout)
+}
+
+fn post_status_url_from_stdout(stdout: &str) -> Option<String> {
+    if let Some(url) = super::pack::status_urls(stdout.trim()).into_iter().next() {
+        return Some(url);
+    }
+    let value = super::parse::parse_json_blob(stdout).ok()?;
+    let data = super::parse::unwrap_opencli_data(value).ok()?;
+    let node = data.get("data").unwrap_or(&data);
+    let node = node.as_array().and_then(|rows| rows.first()).unwrap_or(node);
+    if let Some(url) = node.get("url").and_then(|item| item.as_str())
+        && url.starts_with("http")
+    {
+        return Some(url.to_string());
+    }
+    let id = ["id", "id_str", "tweet_id"]
+        .iter()
+        .find_map(|key| node.get(*key).and_then(|item| item.as_str()))
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && id.chars().all(|ch| ch.is_ascii_digit()))?;
+    Some(format!("https://x.com/i/status/{id}"))
+}
+
 /// One explicit reply through OpenCLI. Callers must already have an explicit send.
 /// Never uses a program named `x.exe` and never the official X API.
 pub fn post_reply_opencli(
@@ -456,29 +502,99 @@ pub fn post_reply_opencli(
         "-f".into(),
         "json".into(),
     ];
-    let profile = desk_profile();
-    let output = runner.run_env(
-        bin,
-        &args,
-        &[("OPENCLI_PROFILE", profile.as_str())],
-        Duration::from_secs(180),
-    )?;
-    if output.status != 0 {
-        let combined = format!("{}\n{}", output.stdout, output.stderr);
-        return Err(shorten(&redact_secrets(&humanize_error(&combined))));
-    }
-    if let Ok(value) = serde_json::from_str::<serde_json::Value>(output.stdout.trim())
-        && let Err(error) = super::parse::unwrap_opencli_data(value)
-    {
-        return Err(shorten(&redact_secrets(&error.to_string())));
-    }
-    if let Some(url) = super::pack::status_urls(output.stdout.trim())
+    let stdout = run_opencli_bg_json(bin, runner, &args, Duration::from_secs(180))?;
+    if let Some(url) = super::pack::status_urls(stdout.trim())
         .into_iter()
         .find(|url| url != target_url)
     {
         return Ok(format!("reply receipt · {url}"));
     }
     Ok(format!("reply receipt · {target_url}"))
+}
+
+/// Explicit original post or multi-part thread via OpenCLI (`twitter post`, plus
+/// `twitter reply` chaining for parts 2..N). Callers must have an explicit click.
+/// Never uses `x.exe` and never calls the official X API.
+pub fn post_tweet_opencli(
+    bin: &str,
+    runner: &dyn CommandRunner,
+    parts: &[String],
+    media: &[PathBuf],
+) -> Result<String, String> {
+    refuse_unsafe_cli_name(bin)?;
+    let parts: Vec<String> = parts
+        .iter()
+        .map(|part| part.trim().to_string())
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return Err("Write your post before publishing. Nothing was posted.".into());
+    }
+    if !media.is_empty() {
+        crate::publish::validate_media_paths(media)?;
+    }
+    let budget = if media.is_empty() {
+        Duration::from_secs(180)
+    } else {
+        Duration::from_secs(210)
+    };
+    let mut previous_url: Option<String> = None;
+    let mut first_url: Option<String> = None;
+    for (index, part) in parts.iter().enumerate() {
+        let mut args = if let Some(target_url) = &previous_url {
+            vec![
+                "twitter".into(),
+                "reply".into(),
+                target_url.clone(),
+                part.clone(),
+            ]
+        } else {
+            vec!["twitter".into(), "post".into(), part.clone()]
+        };
+        if index == 0 && !media.is_empty() {
+            let joined = media
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            args.push("--images".into());
+            args.push(joined);
+        }
+        args.push("--window".into());
+        args.push("background".into());
+        args.push("-f".into());
+        args.push("json".into());
+        let stdout = run_opencli_bg_json(bin, runner, &args, budget)?;
+        let maybe_url = post_status_url_from_stdout(&stdout).filter(|url| {
+            previous_url
+                .as_deref()
+                .is_none_or(|prev| prev != url.as_str())
+        });
+        if let Some(url) = maybe_url {
+            if first_url.is_none() {
+                first_url = Some(url.clone());
+            }
+            previous_url = Some(url);
+        } else if index + 1 < parts.len() {
+            return Err(
+                "Part 1 posted, but OpenCLI did not return its URL to chain the thread.".into(),
+            );
+        }
+    }
+    if let Some(url) = first_url {
+        Ok(format!("post receipt · {url}"))
+    } else {
+        Ok("post receipt · published".into())
+    }
+}
+
+/// Detect the active X @handle from OpenCLI's `whoami` command on the desk profile.
+pub fn detect_opencli_handle(bin: &str, runner: &dyn CommandRunner) -> Result<String, String> {
+    refuse_unsafe_cli_name(bin)?;
+    let stdout = run_opencli_bg_json(bin, runner, &whoami_args(), WHOAMI_TIMEOUT)?;
+    parse_whoami_handle(&stdout)
+        .map(|handle| format!("@{handle}"))
+        .ok_or_else(|| "OpenCLI did not return an @handle for this session.".into())
 }
 
 /// Like or repost through the same OpenCLI path. The caller shows the result in the window.
@@ -693,13 +809,9 @@ fn posts_or_ok(stdout: &str) -> Result<(), ParseError> {
     super::parse::unwrap_opencli_data(value).map(|_| ())
 }
 
-fn whoami_label(stdout: &str) -> String {
-    let Ok(value) = super::parse::parse_json_blob(stdout) else {
-        return "OpenCLI ready".into();
-    };
-    let Ok(data) = super::parse::unwrap_opencli_data(value) else {
-        return "OpenCLI ready".into();
-    };
+fn parse_whoami_handle(stdout: &str) -> Option<String> {
+    let value = super::parse::parse_json_blob(stdout).ok()?;
+    let data = super::parse::unwrap_opencli_data(value).ok()?;
     let handle = ["screen_name", "username", "handle"]
         .iter()
         .find_map(|key| data.get(*key).and_then(|item| item.as_str()))
@@ -709,11 +821,14 @@ fn whoami_label(stdout: &str) -> String {
                     .iter()
                     .find_map(|key| node.get(*key).and_then(|item| item.as_str()))
             })
-        });
-    match handle {
-        Some(handle) if !handle.is_empty() => {
-            format!("OpenCLI · @{}", handle.trim_start_matches('@'))
-        }
+        })?;
+    let trimmed = handle.trim().trim_start_matches('@');
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+fn whoami_label(stdout: &str) -> String {
+    match parse_whoami_handle(stdout) {
+        Some(handle) => format!("OpenCLI · @{handle}"),
         _ => "OpenCLI ready".into(),
     }
 }
@@ -1129,5 +1244,52 @@ mod tests {
         .unwrap();
         assert!(receipt.contains("https://x.com/me/status/44"));
         assert!(!receipt.contains("secret"));
+    }
+
+    #[test]
+    fn mocked_post_and_thread_chain_via_opencli() {
+        let runner = ScriptedRunner::new();
+        runner.script(
+            "opencli",
+            &["twitter", "post"],
+            r#"{"ok":true,"data":{"id":"501","url":"https://x.com/Jasper_Black/status/501"}}"#,
+        );
+        runner.script(
+            "opencli",
+            &["twitter", "reply"],
+            r#"{"ok":true,"data":{"id":"502","url":"https://x.com/Jasper_Black/status/502"}}"#,
+        );
+        let receipt = post_tweet_opencli(
+            "opencli",
+            &runner,
+            &["Hook tweet".into(), "Second tweet".into()],
+            &[],
+        )
+        .unwrap();
+        assert!(receipt.contains("https://x.com/Jasper_Black/status/501"));
+        let calls = runner.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].1.starts_with(&["twitter".into(), "post".into()]));
+        assert!(calls[1].1.starts_with(&[
+            "twitter".into(),
+            "reply".into(),
+            "https://x.com/Jasper_Black/status/501".into()
+        ]));
+    }
+
+    #[test]
+    fn post_tweet_refuses_x_exe_and_detects_handle() {
+        let runner = ScriptedRunner::new();
+        let err = post_tweet_opencli("x.exe", &runner, &["hi".into()], &[]).unwrap_err();
+        assert!(err.contains("x.exe"));
+        runner.script(
+            "opencli",
+            &["twitter", "whoami"],
+            r#"{"ok":true,"data":{"username":"Jasper_Black"}}"#,
+        );
+        assert_eq!(
+            detect_opencli_handle("opencli", &runner).unwrap(),
+            "@Jasper_Black"
+        );
     }
 }

@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{
     Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, ScrollWheelEvent, StatefulInteractiveElement, Styled, Window, div,
-    point, px, rgb,
+    MouseUpEvent, ParentElement, ScrollWheelEvent, StatefulInteractiveElement, Styled, div, point,
+    px, rgb,
 };
 use termy_x::trends_desk::{
     AutoScroll, MARKER_SIZE, PANE_ROOT, TICK_MS, WHEEL_LINE_PX, clamp_offset, pane_ids,

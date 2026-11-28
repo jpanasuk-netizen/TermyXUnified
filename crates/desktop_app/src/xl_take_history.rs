@@ -1,8 +1,6 @@
 //! Earlier takes from Funny / Smart / Spicy, shown under the pink box.
 
-use gpui_kit::{
-    Context, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div, px, rgb,
-};
+use gpui_kit::{Context, IntoElement, ParentElement, SharedString, Styled, div, px, rgb};
 use termy_x::trends_desk::{
     begin_tone_replace, take_should_be_archived, takes_for_card, unique_takes_by_text,
 };

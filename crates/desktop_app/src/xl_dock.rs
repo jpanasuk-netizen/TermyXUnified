@@ -1,8 +1,8 @@
 //! Slim Termy XL dock. Expanding changes width only, so the left edge stays.
 
 use gpui_kit::{
-    Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, px, rgb, size,
+    Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled,
+    Window, div, px, rgb,
 };
 
 use crate::trends_desk::TrendsDesk;

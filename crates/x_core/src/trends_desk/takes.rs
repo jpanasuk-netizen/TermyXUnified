@@ -567,6 +567,19 @@ pub fn agy_print_text(stdout: &str) -> Result<String, String> {
     }
 }
 
+pub(super) fn load_env_sources() -> (String, String, Vec<(&'static str, String)>, Vec<(String, String)>) {
+    let process = ["VYCE_API_KEY", "VYCE_BASE_URL", "VYCE_API_BASE", "OPENAI_API_KEY"]
+        .into_iter()
+        .filter_map(|name| {
+            std::env::var(name).ok().filter(|v| !v.trim().is_empty()).map(|v| (name, v))
+        })
+        .collect();
+    let user = super::agents::user_env_value("VYCE_API_KEY")
+        .map(|v| vec![("VYCE_API_KEY".to_string(), v)])
+        .unwrap_or_default();
+    (read_hermes_env(), read_hermes_yaml(), process, user)
+}
+
 pub fn run_take_chain(
     preferred: super::TakeProvider,
     config: &crate::config::XConfig,
@@ -574,33 +587,11 @@ pub fn run_take_chain(
     http: &dyn crate::io::Http,
     tone: &str,
 ) -> super::TakeDraft {
-    let choice = match preferred {
-        super::TakeProvider::Free | super::TakeProvider::Treg => super::TakeProvider::Hermes,
-        other => other,
-    };
-    let env_text = read_hermes_env();
-    let yaml_text = read_hermes_yaml();
-    let mut process = Vec::new();
-    for name in [
-        "VYCE_API_KEY",
-        "VYCE_BASE_URL",
-        "VYCE_API_BASE",
-        "OPENAI_API_KEY",
-    ] {
-        if let Ok(value) = std::env::var(name)
-            && !value.trim().is_empty()
-        {
-            process.push((name, value));
-        }
-    }
-    let mut user = Vec::new();
-    if let Some(value) = super::agents::user_env_value("VYCE_API_KEY") {
-        user.push(("VYCE_API_KEY".to_string(), value));
-    }
+    let (env_text, yaml_text, process, user) = load_env_sources();
     let process_ref: Vec<(&str, &str)> = process.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let user_ref: Vec<(&str, &str)> = user.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     run_take_chain_with(
-        choice,
+        preferred,
         config,
         post,
         http,
@@ -629,20 +620,15 @@ pub fn run_take_chain_with(
     tone: &str,
     sources: TakeSources<'_>,
 ) -> super::TakeDraft {
-    let choice = match choice {
-        super::TakeProvider::Free | super::TakeProvider::Treg => super::TakeProvider::Hermes,
-        other => other,
-    };
     match choice {
-        super::TakeProvider::Hermes => hermes_vyce_take(config, post, http, tone),
+        super::TakeProvider::Hermes
+        | super::TakeProvider::Free
+        | super::TakeProvider::Treg => hermes_vyce_take(config, post, http, tone),
         super::TakeProvider::Vyce => vyce_direct_take(config, post, http, tone, &sources),
         super::TakeProvider::Grok => cli_take("grok", "Grok", post, tone),
         super::TakeProvider::Muse => cli_take("muse", "Muse", post, tone),
         super::TakeProvider::Agy => cli_take("agy", "Agy", post, tone),
         super::TakeProvider::Custom => custom_take(config, post, http, tone, &sources),
-        super::TakeProvider::Free | super::TakeProvider::Treg => {
-            hermes_vyce_take(config, post, http, tone)
-        }
     }
 }
 
@@ -681,14 +667,29 @@ fn vyce_direct_take(
         auth.model = config.ai_model.trim().to_string();
     }
     let label = format!("Vyce direct · {}", auth.model);
-    let prompt = super::agents::reply_prompt(&post.author, &post.text, tone);
-    match super::agents::vyce_complete(&auth, http, &prompt) {
-        Ok(text) => labeled_take("vyce", &label, &text, &[]),
-        Err(error) => failed_take(
-            "vyce",
-            &super::retry::provider_failure_note("Vyce", &auth.model, &error),
-        ),
-    }
+    let model = auth.model.clone();
+    openai_take("vyce", &label, "Vyce", &model, &auth, post, http, tone)
+}
+
+pub(super) fn custom_auth_from(
+    config: &crate::config::XConfig,
+    sources: &TakeSources<'_>,
+) -> super::agents::VyceAuth {
+    let base = config.ai_base_url.trim().trim_end_matches('/').to_string();
+    let model = Some(config.ai_model.trim())
+        .filter(|m| !m.is_empty())
+        .unwrap_or(super::agents::VYCE_MODEL)
+        .to_string();
+    let key_name = Some(config.ai_key_env.trim())
+        .filter(|k| !k.is_empty())
+        .unwrap_or("OPENAI_API_KEY");
+    let key = if config.ai_api_key.trim().is_empty() {
+        super::agents::lookup_named_env(key_name, sources.env_text, sources.process, sources.user)
+            .unwrap_or_default()
+    } else {
+        config.ai_api_key.trim().to_string()
+    };
+    super::agents::VyceAuth { base, model, key }
 }
 
 fn custom_take(
@@ -698,36 +699,28 @@ fn custom_take(
     tone: &str,
     sources: &TakeSources<'_>,
 ) -> super::TakeDraft {
-    let env_text = sources.env_text;
-    let process = sources.process;
-    let user = sources.user;
-    let base = config.ai_base_url.trim().trim_end_matches('/').to_string();
-    let model = if config.ai_model.trim().is_empty() {
-        super::agents::VYCE_MODEL.to_string()
-    } else {
-        config.ai_model.trim().to_string()
-    };
-    let key_name = if config.ai_key_env.trim().is_empty() {
-        "OPENAI_API_KEY"
-    } else {
-        config.ai_key_env.trim()
-    };
-    let key = if config.ai_api_key.trim().is_empty() {
-        super::agents::lookup_named_env(key_name, env_text, process, user).unwrap_or_default()
-    } else {
-        config.ai_api_key.trim().to_string()
-    };
-    let auth = super::agents::VyceAuth {
-        base,
-        model: model.clone(),
-        key,
-    };
+    let auth = custom_auth_from(config, sources);
+    let label = format!("Custom · {}", auth.model);
+    let model = auth.model.clone();
+    openai_take("custom", &label, "Custom", &model, &auth, post, http, tone)
+}
+
+fn openai_take(
+    source: &'static str,
+    label: &str,
+    kind: &str,
+    model: &str,
+    auth: &super::agents::VyceAuth,
+    post: &super::SourcePost,
+    http: &dyn crate::io::Http,
+    tone: &str,
+) -> super::TakeDraft {
     let prompt = super::agents::reply_prompt(&post.author, &post.text, tone);
-    match super::agents::vyce_complete(&auth, http, &prompt) {
-        Ok(text) => labeled_take("custom", &format!("Custom · {model}"), &text, &[]),
+    match super::agents::vyce_complete(auth, http, &prompt) {
+        Ok(text) => labeled_take(source, label, &text, &[]),
         Err(error) => failed_take(
-            "custom",
-            &super::retry::provider_failure_note("Custom", &model, &error),
+            source,
+            &super::retry::provider_failure_note(kind, model, &error),
         ),
     }
 }
@@ -757,34 +750,59 @@ fn failed_take(source: &'static str, note: &str) -> super::TakeDraft {
     }
 }
 
-fn agy_headless(program: &str, prompt: &str) -> Result<String, String> {
+fn spawn_cli_timeout(
+    program: &str,
+    args: Vec<String>,
+    missing: String,
+    timeout: std::time::Duration,
+    timed_out: String,
+) -> Result<(String, String), String> {
     let mut command = std::process::Command::new(program);
-    command.args(agy_print_args(prompt));
+    command.args(args);
     apply_hidden_command(&mut command);
-    let Ok(child) = command.spawn() else {
-        return Err("Agy CLI was not found. Nothing was drafted.".into());
-    };
+    let _ = command.stdin(std::process::Stdio::null());
+    let child = command.spawn().map_err(|_| missing)?;
     let pid = child.id();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(child.wait_with_output());
     });
-    if let Ok(Ok(output)) = rx.recv_timeout(TAKE_TIMEOUT) {
-        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-        if stdout.trim().is_empty() {
-            let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            if err.is_empty() {
-                Err("Agy returned no text. Headless print mode produced an empty response.".into())
-            } else {
-                Err(agy_credit_error(&err).unwrap_or(err))
-            }
-        } else {
-            agy_print_text(&stdout).map_err(|error| agy_credit_error(&error).unwrap_or(error))
-        }
+    if let Ok(Ok(output)) = rx.recv_timeout(timeout) {
+        Ok((
+            String::from_utf8_lossy(&output.stdout).trim().to_string(),
+            String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        ))
     } else {
         kill_pid(pid);
-        Err("Agy did not return text within 45s. Nothing was drafted.".into())
+        Err(timed_out)
     }
+}
+
+fn agy_headless(program: &str, prompt: &str) -> Result<String, String> {
+    let (stdout, err) = spawn_cli_timeout(
+        program,
+        agy_print_args(prompt),
+        "Agy CLI was not found. Nothing was drafted.".into(),
+        TAKE_TIMEOUT,
+        "Agy did not return text within 45s. Nothing was drafted.".into(),
+    )?;
+    if stdout.is_empty() {
+        Err(if err.is_empty() {
+            "Agy returned no text. Headless print mode produced an empty response.".into()
+        } else {
+            agy_credit_error(&err).unwrap_or(err)
+        })
+    } else {
+        agy_print_text(&stdout).map_err(|error| agy_credit_error(&error).unwrap_or(error))
+    }
+}
+
+pub(super) fn run_agy_prompt(prompt: &str) -> Result<String, String> {
+    agy_headless("agy", prompt)
+}
+
+pub(super) fn run_muse_prompt(prompt: &str) -> Result<String, String> {
+    run_muse_headless("muse", "Muse", prompt)
 }
 
 pub fn hidden_agent_draft(
@@ -800,41 +818,27 @@ pub fn hidden_agent_draft(
     if label == "Agy" {
         return agy_headless(program, &prompt);
     }
-    let mut command = std::process::Command::new(program);
-    command.args(muse_print_args(&prompt));
-    apply_hidden_command(&mut command);
-    let _ = command.stdin(std::process::Stdio::null());
-    let Ok(child) = command.spawn() else {
-        return Err(format!("{label} CLI was not found. Nothing was drafted."));
-    };
-    let pid = child.id();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(child.wait_with_output());
-    });
-    if let Ok(Ok(output)) = rx.recv_timeout(HERMES_TAKE_TIMEOUT) {
-        let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if text.is_empty() {
-            let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            if err.is_empty() {
-                Err(format!(
-                    "{label} did not return text. Its CLI stays interactive, so this draft was not written."
-                ))
-            } else if label == "Agy" && agy_credit_error(&err).is_some() {
-                Err(agy_credit_error(&err).unwrap_or(err))
-            } else if label == "Muse" && muse_needs_trust(&err) {
-                Err(muse_trust_line(std::path::Path::new("agent-work")))
-            } else {
-                Err(err)
-            }
-        } else {
-            Ok(text)
-        }
+    run_muse_headless(program, label, &prompt)
+}
+
+fn run_muse_headless(program: &str, label: &str, prompt: &str) -> Result<String, String> {
+    let (text, err) = spawn_cli_timeout(
+        program,
+        muse_print_args(prompt),
+        format!("{label} CLI was not found. Nothing was drafted."),
+        HERMES_TAKE_TIMEOUT,
+        format!("{label} did not return text within 90s. Nothing was drafted."),
+    )?;
+    if !text.is_empty() {
+        Ok(text)
+    } else if err.is_empty() {
+        Err(format!("{label} did not return text. Its CLI stays interactive, so this draft was not written."))
+    } else if label == "Agy" && agy_credit_error(&err).is_some() {
+        Err(agy_credit_error(&err).unwrap_or(err))
+    } else if label == "Muse" && muse_needs_trust(&err) {
+        Err(muse_trust_line(std::path::Path::new("agent-work")))
     } else {
-        kill_pid(pid);
-        Err(format!(
-            "{label} did not return text within 90s. Nothing was drafted."
-        ))
+        Err(err)
     }
 }
 

@@ -953,8 +953,10 @@ impl TerminalView {
         if matches!(
             action,
             CommandAction::Copy | CommandAction::Paste | CommandAction::SelectAll
-        ) && window.is_some_and(|w| self.x_panel_handle_edit_action(action, w, cx))
-        {
+        ) && window.is_some_and(|w| {
+            self.x_panel_handle_edit_action(action, w, cx)
+                || self.trends_desk_handle_edit_action(action, w, cx)
+        }) {
             return true;
         }
         match action {

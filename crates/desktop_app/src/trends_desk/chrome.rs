@@ -7,9 +7,9 @@ use gpui_kit::{
 };
 
 use super::design::*;
-use super::{Field, Surface, TrendsDesk};
+use super::{ColumnUi, Field, Surface, TrendsDesk};
 use termy_x::trends_desk::{
-    GPU_NOTE, IMAGE_QUOTE_NOTE, Nav, TakeProvider, VISIBLE_NAME, turn_page,
+    GPU_NOTE, IMAGE_QUOTE_NOTE, Nav, Topic, VISIBLE_NAME, column_from_cache, turn_page,
 };
 
 impl TrendsDesk {
@@ -31,23 +31,19 @@ impl TrendsDesk {
                 &row.text
             },
         );
-        if !url.contains("/status/") {
-            self.draft_errors.insert(
-                id,
-                "That draft has no status URL. Nothing was posted.".into(),
-            );
-            self.action_note = "That draft has no status URL. Nothing was posted.".into();
-            cx.notify();
-            return;
-        }
         if self.draft_busy.contains(&id) {
             self.action_note = "Posting…".into();
             cx.notify();
             return;
         }
+        let is_reply = url.contains("/status/");
         self.draft_busy.insert(id.clone());
         self.draft_errors.remove(&id);
-        self.action_note = "Posting…".into();
+        self.action_note = if is_reply {
+            "Posting reply…".into()
+        } else {
+            "Publishing post…".into()
+        };
         let bin = self.config.opencli_bin.clone();
         let posted_url = url.clone();
         let posted_text = text.clone();
@@ -55,26 +51,40 @@ impl TrendsDesk {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    termy_x::trends_desk::post_reply_opencli(
-                        &bin,
-                        &termy_x::io::SystemRunner,
-                        &posted_url,
-                        &posted_text,
-                    )
+                    if is_reply {
+                        termy_x::trends_desk::post_reply_opencli(
+                            &bin,
+                            &termy_x::io::SystemRunner,
+                            &posted_url,
+                            &posted_text,
+                        )
+                    } else {
+                        let parts = termy_x::trends_desk::split_thread_parts(&posted_text);
+                        termy_x::trends_desk::post_tweet_opencli(
+                            &bin,
+                            &termy_x::io::SystemRunner,
+                            &parts,
+                            &[],
+                        )
+                    }
                 })
                 .await;
             let _ = this.update(cx, |desk, cx| {
                 desk.draft_busy.remove(&id);
                 match result {
                     Ok(receipt) => {
-                        let parent = termy_x::trends_desk::status_id(&url).unwrap_or_default();
+                        let parent = if is_reply {
+                            termy_x::trends_desk::status_id(&url).unwrap_or_default()
+                        } else {
+                            id.clone()
+                        };
                         let mut mark = termy_x::trends_desk::reply_receipt(&parent, &url, &receipt);
                         mark.at_unix = TrendsDesk::now_unix();
                         mark.status = "confirmed".into();
                         mark.text = text.clone();
                         desk.pack.receipts.push(mark);
                         desk.save_pack_file();
-                        if !parent.is_empty() {
+                        if is_reply && !parent.is_empty() {
                             desk.card_replies.insert(
                                 parent,
                                 termy_x::trends_desk::ReplyPhase::Confirmed {
@@ -192,9 +202,10 @@ impl TrendsDesk {
                                 cx.notify();
                                 return;
                             }
+                            let id = this.settings.subject_id.clone();
+                            this.archive_replied_cards(&id);
                             this.pack.last_refresh = Some(TrendsDesk::now_unix());
                             this.save_pack_file();
-                            let id = this.settings.subject_id.clone();
                             this.action_note = "Refreshing this page…".into();
                             this.start_run(std::slice::from_ref(&id), cx);
                         }),
@@ -214,6 +225,9 @@ impl TrendsDesk {
                                 .iter()
                                 .map(|column| column.topic.id.clone())
                                 .collect();
+                            for id in &ids {
+                                this.archive_replied_cards(id);
+                            }
                             this.action_note = "Running every subject…".into();
                             this.start_run(&ids, cx);
                         }),
@@ -262,6 +276,13 @@ impl TrendsDesk {
                 current == Surface::Columns,
                 cx,
                 Nav::Columns,
+            ))
+            .child(nav_button(
+                "desk-nav-studio",
+                "Create Post",
+                current == Surface::PostStudio,
+                cx,
+                Nav::PostStudio,
             ))
             .child(nav_button(
                 "desk-nav-history",
@@ -585,6 +606,19 @@ impl TrendsDesk {
                                 }),
                             ))
                             .child(draft_post_control(&id, &url, self, cx))
+                            .children((!url.contains("/status/")).then(|| {
+                                let text = shown.clone();
+                                let tag = tweet.clone();
+                                button(
+                                    SharedString::from(format!("desk-draft-studio-{id}")),
+                                    "Edit in Studio",
+                                    false,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.open_studio_with_text(&text, &tag, cx);
+                                        cx.stop_propagation();
+                                    }),
+                                )
+                            }))
                             .child(button(
                                 SharedString::from(format!("desk-draft-delete-{delete_id}")),
                                 "Delete",
@@ -673,6 +707,25 @@ impl TrendsDesk {
             )
             .child(self.provider_dropdown(cx))
             .child(self.field_chip("desk-focus", "Focus", &self.focus_text, Field::Focus, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(8.0))
+                    .child(self.field_chip(
+                        "desk-reply-as",
+                        "Your X @handle",
+                        &self.settings.reply_as,
+                        Field::ReplyAs,
+                        cx,
+                    ))
+                    .child(button(
+                        "desk-sync-handle",
+                        "Sync @handle",
+                        false,
+                        cx.listener(|this, _, _, cx| this.sync_handle_from_opencli(cx)),
+                    )),
+            )
             .child(self.field_chip(
                 "desk-daily-at",
                 "Daily at (America/Chicago)",
@@ -753,6 +806,26 @@ impl TrendsDesk {
                         cx.listener(|this, _, _, cx| {
                             this.pack.refresh_on = !this.pack.refresh_on;
                             this.save_pack_file();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(button(
+                        "desk-refresh-mins",
+                        format!("Every {}m", self.pack.refresh_minutes),
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            let next = match this.pack.refresh_minutes {
+                                5 => 10,
+                                10 => 15,
+                                15 => 30,
+                                30 => 60,
+                                _ => 5,
+                            };
+                            this.pack.refresh_minutes = next;
+                            this.settings.every_minutes = next;
+                            this.save_pack_file();
+                            let _ = this.store.save_settings(&this.settings);
+                            this.action_note = format!("Auto-refresh interval set to every {next} minutes.");
                             cx.notify();
                         }),
                     )),
@@ -858,6 +931,131 @@ impl TrendsDesk {
             .bg(rgb(BG_NAV))
             .child(format!("{GPU_NOTE} {IMAGE_QUOTE_NOTE}"))
             .into_any_element()
+    }
+
+    pub(crate) fn save_model(&mut self, cx: &mut Context<Self>) {
+        self.config.ai_base_url = self.ai_base_text.trim().to_string();
+        self.config.ai_model = self.ai_model_text.trim().to_string();
+        self.config.ai_api_key = self.ai_key_text.trim().to_string();
+        self.config.ai_explicit = !self.config.ai_base_url.is_empty();
+        self.free_halted = false;
+        self.model_notice.clear();
+        self.model_detail.clear();
+        match self.config.save_ai(
+            &self.config.ai_base_url,
+            &self.config.ai_model,
+            &self.config.ai_api_key,
+        ) {
+            Ok(()) => {
+                self.draft_note =
+                    "Saved the free model in Termy XL. The key stays in that file and is not logged."
+                        .into();
+            }
+            Err(error) => self.draft_note = error,
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn save_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings.focus = self.focus_text.trim().to_string();
+        self.settings.reply_as = self
+            .settings
+            .reply_as
+            .trim()
+            .trim_start_matches('@')
+            .to_string();
+        if let Err(error) = self.store.save_settings(&self.settings) {
+            self.draft_note = error;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn add_topic(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = termy_x::trends_desk::slug_id(&self.topic_name) else {
+            self.draft_note = "Column name needs a letter or number.".into();
+            cx.notify();
+            return;
+        };
+        if self.columns.iter().any(|column| column.topic.id == id) {
+            self.draft_note = format!("Column {id} already exists.");
+            cx.notify();
+            return;
+        }
+        let topic = Topic {
+            id,
+            name: self.topic_name.trim().to_string(),
+            desc: self.topic_desc.trim().to_string(),
+            search_source: termy_x::trends_desk::default_search_source(),
+            sort: termy_x::trends_desk::default_sort(),
+        };
+        self.columns.push(ColumnUi {
+            view: column_from_cache(None),
+            topic: topic.clone(),
+            cached: None,
+            tags: Vec::new(),
+        });
+        let topics: Vec<Topic> = self
+            .columns
+            .iter()
+            .map(|column| column.topic.clone())
+            .collect();
+        if let Err(error) = self.store.save_topics(&topics) {
+            self.draft_note = error;
+        } else {
+            self.topic_name.clear();
+            self.topic_desc.clear();
+        }
+        let _ = topic;
+        cx.notify();
+    }
+
+    pub(crate) fn shift_subject(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let Some(index) = self
+            .columns
+            .iter()
+            .position(|column| column.topic.id == self.settings.subject_id)
+        else {
+            return;
+        };
+        let Some(next) = termy_x::trends_desk::shift_index(self.columns.len(), index, delta) else {
+            return;
+        };
+        self.columns.swap(index, next);
+        self.persist_topics();
+        cx.notify();
+    }
+
+    pub(crate) fn remove_subject(&mut self, cx: &mut Context<Self>) {
+        if self.columns.len() <= 1 {
+            self.draft_note = "Keep at least one subject.".into();
+            cx.notify();
+            return;
+        }
+        let Some(index) = self
+            .columns
+            .iter()
+            .position(|column| column.topic.id == self.settings.subject_id)
+        else {
+            return;
+        };
+        self.columns.remove(index);
+        if let Some(column) = self.columns.get(index.min(self.columns.len() - 1)) {
+            self.settings.subject_id = column.topic.id.clone();
+        }
+        self.persist_topics();
+        let _ = self.store.save_settings(&self.settings);
+        cx.notify();
+    }
+
+    pub(crate) fn persist_topics(&mut self) {
+        let topics: Vec<Topic> = self
+            .columns
+            .iter()
+            .map(|column| column.topic.clone())
+            .collect();
+        if let Err(error) = self.store.save_topics(&topics) {
+            self.draft_note = error;
+        }
     }
 }
 
@@ -971,7 +1169,9 @@ fn draft_post_control(
     cx: &mut Context<TrendsDesk>,
 ) -> gpui_kit::AnyElement {
     if let Some(mark) = desk.pack.receipts.iter().rev().find(|mark| {
-        mark.status == "confirmed" && (mark.parent_url == url || mark.reply_url == url)
+        mark.status == "confirmed"
+            && (mark.card_id == id
+                || (!url.trim().is_empty() && (mark.parent_url == url || mark.reply_url == url)))
     }) {
         let when = termy_x::trends_desk::format_clock(
             mark.at_unix,

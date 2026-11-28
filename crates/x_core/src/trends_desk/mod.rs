@@ -24,6 +24,7 @@ mod log;
 mod media;
 mod pack;
 mod parse;
+pub mod post_studio;
 mod repost;
 mod retry;
 mod sent;
@@ -83,9 +84,9 @@ pub use domain::{
 };
 pub use fetch::{
     DESK_PROFILE, DraftPrep, InspectedPost, InspectedReply, OpenCliDesk, SEARCH_TIMEOUT,
-    SessionState, SessionStatus, desk_profile, desk_profile_missing, engage_opencli,
-    handoff_draft_to_termy_x, post_reply_opencli, prepare_draft, prepare_draft_file,
-    refuse_unsafe_cli_name, run_topics, search_args,
+    SessionState, SessionStatus, desk_profile, desk_profile_missing, detect_opencli_handle,
+    engage_opencli, handoff_draft_to_termy_x, post_reply_opencli, post_tweet_opencli,
+    prepare_draft, prepare_draft_file, refuse_unsafe_cli_name, run_topics, search_args,
 };
 pub use grok_take::{
     GrokModel, bind_grok_model, bind_grok_stream, parse_grok_models, refresh_grok_models,
@@ -172,13 +173,14 @@ pub use formats::{
     CONTENT_FORMATS, ContentFormat, FormatGuard, active_take_format, bind_take_format,
     bind_take_format_for_post, format_by_id, format_catalog_brief, format_picks_msg,
     format_prompt_line, next_format_id, parse_format_ids, parse_format_picks_msg,
-    recommend_formats,
+    recommend_formats, reply_format_hint,
 };
+pub use post_studio::*;
 pub use viral_hooks::{
     HookGuard, VIRAL_HOOKS, ViralHook, active_take_hook, bind_take_hook, bind_take_hook_for_post,
     hook_by_id, hook_catalog_brief, hook_pattern_report, hook_picks_msg, hook_prompt_line,
     match_opening_hook, next_hook_id, opens_with_hook, parse_hook_ids, parse_hook_picks_msg,
-    recommend_hooks, resolve_hook, send_bound_hook,
+    recommend_hooks, reply_hook_hint, resolve_hook, send_bound_hook,
 };
 
 const SYNTHETIC_OPENCLI: &str = include_str!("synthetic_opencli.json");

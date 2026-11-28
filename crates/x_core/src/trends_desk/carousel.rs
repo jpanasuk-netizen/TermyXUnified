@@ -82,6 +82,9 @@ pub fn draft_post_label(url: &str) -> String {
 }
 
 pub fn draft_reply_label(url: &str, author: &str) -> String {
+    if url.trim().is_empty() && author.trim().is_empty() {
+        return "Publish post".into();
+    }
     let author = author.trim().trim_start_matches('@');
     let named = !author.is_empty()
         && author != "i"
@@ -112,7 +115,7 @@ pub fn cli_take_prompt(author: &str, tweet: &str, tone: &str) -> String {
         .map(|hook| {
             format!(
                 " {} ",
-                super::take_steer::flatten_one_line(&super::viral_hooks::hook_prompt_line(hook))
+                super::take_steer::flatten_one_line(&super::viral_hooks::reply_hook_hint(hook))
             )
         })
         .unwrap_or_else(|| " ".into());
@@ -120,12 +123,12 @@ pub fn cli_take_prompt(author: &str, tweet: &str, tone: &str) -> String {
         .map(|item| {
             format!(
                 " {} ",
-                super::take_steer::flatten_one_line(&super::formats::format_prompt_line(item))
+                super::take_steer::flatten_one_line(&super::formats::reply_format_hint(item))
             )
         })
         .unwrap_or_else(|| " ".into());
     let head = format!(
-        "Tone {tone}. {guide} {}{briefing}{hook}{format}One X reply under 280 characters. Reply text only. No tools. @{author}: ",
+        "Tone {tone}. {guide} {}{briefing}{hook}{format}Never invent numbers or fake personal stories. One X reply under 280 characters. Reply text only. No tools. @{author}: ",
         super::growth::GOLDEN_REPLY_RULES
     );
     let room = CLI_TAKE_PROMPT_MAX.saturating_sub(head.chars().count());
@@ -212,6 +215,12 @@ mod tests {
             draft_reply_label("https://x.com/i/status/9", "jeremy"),
             "Post reply → @jeremy"
         );
+        assert_eq!(draft_reply_label("", ""), "Publish post");
+        let _hg = super::super::viral_hooks::bind_take_hook(Some(1));
+        let prompted = cli_take_prompt("ada", "test claim", "Smart");
+        assert!(prompted.contains("Borrow the angle"));
+        assert!(prompted.contains("Never invent numbers"));
+        assert!(!prompted.contains("[starting number]"));
         assert_eq!(
             next_providers(TakeProvider::Grok),
             vec![TakeProvider::Hermes, TakeProvider::Muse]

@@ -2,7 +2,7 @@
 
 use gpui_kit::{
     AppContext, BoxShadow, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Window, div, hsla, px, rgb,
+    SharedString, StatefulInteractiveElement, Styled, div, hsla, px, rgb,
 };
 
 use crate::trends_desk::{TrendsDesk, button};
@@ -316,8 +316,8 @@ impl TrendsDesk {
                     .flex_wrap()
                     .gap(px(8.0))
                     .child(button(
-                        SharedString::from(format!("desk-open-{id}")),
-                        "Open",
+                        SharedString::from(format!("desk-thread-{id}")),
+                        "Thread",
                         false,
                         cx.listener(move |this, _, _, cx| {
                             this.show_thread(&open_id);
@@ -357,7 +357,7 @@ impl TrendsDesk {
                         false,
                         cx.listener(move |this, _, window, cx| {
                             this.focus_root_after_click(window, cx);
-                            this.draft_take_for(edit_id.clone(), cx);
+                            this.open_inline_or_empty(edit_id.clone(), cx);
                             cx.stop_propagation();
                             cx.notify();
                         }),
@@ -460,7 +460,7 @@ impl TrendsDesk {
                         false,
                         cx.listener(move |this, _, window, cx| {
                             this.focus_root_after_click(window, cx);
-                            this.draft_take_for(send_id.clone(), cx);
+                            this.open_inline_or_empty(send_id.clone(), cx);
                             cx.stop_propagation();
                             cx.notify();
                         }),

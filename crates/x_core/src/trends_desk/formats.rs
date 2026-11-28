@@ -163,6 +163,7 @@ pub fn parse_format_ids(raw: &str) -> Vec<u8> {
 }
 
 /// First tone this format reads well in, for a neutral default.
+#[allow(dead_code)]
 pub fn format_tones(item: &ContentFormat) -> &'static [&'static str] {
     item.tones
 }
@@ -213,6 +214,14 @@ pub fn format_prompt_line(item: &ContentFormat) -> String {
     format!(
         "Package the reply as format {:02} ({}): {}.",
         item.id, item.name, item.shape
+    )
+}
+
+/// Compact format guidance for replies so multi-part formats stay under 280 chars.
+pub fn reply_format_hint(item: &ContentFormat) -> String {
+    format!(
+        "Borrow the pacing of format {:02} ({}) inside one concise human reply — never invent stats.",
+        item.id, item.name
     )
 }
 

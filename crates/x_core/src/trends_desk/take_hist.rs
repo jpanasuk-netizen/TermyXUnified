@@ -165,7 +165,7 @@ mod tests {
 
     #[test]
     fn viral_sort_sets_popular_and_leaves_the_provider_alone() {
-        let mut source = "opencli".to_string();
+        let source = "opencli".to_string();
         let mut sort = "newest".to_string();
         apply_viral_sort(&mut sort);
         assert_eq!(source, "opencli");

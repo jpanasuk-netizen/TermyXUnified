@@ -518,6 +518,15 @@ pub fn hook_prompt_line(hook: &ViralHook) -> String {
     )
 }
 
+/// Angle-only hook hint for X replies so the model does not parrot
+/// first-person original-post templates verbatim inside a reply.
+pub fn reply_hook_hint(hook: &ViralHook) -> String {
+    format!(
+        "Borrow the angle of hook {:02} ({} — {}): react naturally to THIS post in 1-2 human sentences without copying bracket templates or inventing personal backstories or numbers.",
+        hook.id, hook.name, hook.category
+    )
+}
+
 pub fn hook_pattern_report(text: &str, suggest_from: &[u8]) -> String {
     if let Some(hook) = match_opening_hook(text) {
         return format!("Opens with hook {:02} ({})", hook.id, hook.name);

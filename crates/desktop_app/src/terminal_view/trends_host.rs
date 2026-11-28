@@ -7,7 +7,7 @@
 
 use gpui_kit::{
     AppContext, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, div, px, rgb,
+    Styled, div, px, rgb,
 };
 use termy::trends_desk::{DeskOptions, TrendsDesk};
 
@@ -49,6 +49,55 @@ impl TerminalView {
                 desk.host_width = width;
             });
             self.trends_desk = Some(desk);
+        }
+    }
+
+    /// Forward Copy/Paste/SelectAll into the docked TrendsDesk when one of its
+    /// inputs has focus, so keys never leak into the left terminal pane.
+    pub(super) fn trends_desk_handle_edit_action(
+        &mut self,
+        action: super::CommandAction,
+        window: &gpui_kit::Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.trends_desk_open {
+            return false;
+        }
+        let Some(desk) = self.trends_desk.clone() else {
+            return false;
+        };
+        let (focused, owns) = {
+            let desk = desk.read(cx);
+            (desk.is_focused(window), desk.owns_edit_keys())
+        };
+        if !focused || !owns {
+            return false;
+        }
+        match action {
+            super::CommandAction::Paste => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    desk.update(cx, |desk, cx| {
+                        desk.paste_active_text(&text);
+                        cx.notify();
+                    });
+                }
+                true
+            }
+            super::CommandAction::Copy => {
+                let selected = desk.read(cx).active_copy_text();
+                if let Some(text) = selected {
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
+                }
+                true
+            }
+            super::CommandAction::SelectAll => {
+                desk.update(cx, |desk, cx| {
+                    desk.select_all_active();
+                    cx.notify();
+                });
+                true
+            }
+            _ => false,
         }
     }
 

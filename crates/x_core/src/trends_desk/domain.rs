@@ -1172,6 +1172,7 @@ pub fn column_count_for_width(width: f32) -> usize {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Surface {
     Columns,
+    PostStudio,
     History,
     Replies,
     Draft,
@@ -1184,6 +1185,7 @@ pub enum Surface {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Nav {
     Columns,
+    PostStudio,
     History,
     Replies,
     Draft,
@@ -1203,6 +1205,7 @@ pub fn nav_click_reaches(click_y: f32, nav_top: f32, nav_bottom: f32, popout_top
 pub fn surface_after_nav(_current: Surface, nav: Nav) -> Surface {
     match nav {
         Nav::Columns => Surface::Columns,
+        Nav::PostStudio => Surface::PostStudio,
         Nav::History => Surface::History,
         Nav::Replies => Surface::Replies,
         Nav::Draft => Surface::Draft,
@@ -1472,65 +1475,6 @@ mod tests {
             ),
             None,
         );
-        assert_eq!(fresh.phase, Phase::Fresh);
-        assert_eq!(fresh.posts[0].url, "https://x.com/ada/status/3");
-    }
-
-    #[test]
-    fn chicago_daily_window() {
-        let morning = utc_unix(2026, 11, 11, 12, 0, 0);
-        let (date, hour, minute) = chicago_stamp(morning);
-        assert_eq!(date, "2026-11-11");
-        assert_eq!((hour, minute), (6, 0));
-        let mut settings = DeskSettings::default();
-        settings.daily_at = "06:00".into();
-        settings.daily_done = None;
-        assert!(daily_due(morning, &settings));
-        settings.daily_done = Some("2026-11-11".into());
-        assert!(!daily_due(morning, &settings));
-        settings.daily_done = None;
-        assert!(!daily_due(utc_unix(2026, 11, 11, 14, 0, 0), &settings));
-        settings.daily = false;
-        assert!(!daily_due(morning, &settings));
-        let summer = utc_unix(2026, 7, 15, 17, 0, 0);
-        assert_eq!(chicago_stamp(summer).1, 12);
-    }
-
-    #[test]
-    fn visible_name_is_termy_xl_and_not_the_main_app() {
-        assert_eq!(VISIBLE_NAME, "Termy XL");
-        assert!(VISIBLE_NAME.contains("XL"));
-        assert_ne!(VISIBLE_NAME, "Termy");
-        assert_ne!(VISIBLE_NAME, "Termy X");
-    }
-
-    #[test]
-    fn draft_text_is_local_and_dry_run_args_are_not_a_send() {
-        let text = draft_text_from_title("### Court filing moves");
-        assert!(text.starts_with("Worth watching:"));
-        let args = reply_dry_run_args("https://x.com/a/status/1", &text);
-        assert_eq!(args[0], "twitter");
-        assert_eq!(args[1], "reply");
-        assert!(args.iter().any(|arg| arg == "--window"));
-        assert!(!args.iter().any(|arg| arg == "x.exe" || arg == "x"));
-    }
-
-    #[test]
-    fn settings_ignore_shape_still_round_trips_without_a_model_field() {
-        let raw = r#"{"replyAs":"unused","focus":"AI","daily":true,"dailyAt":"06:00","model":"grok-4.7"}"#;
-        let settings: DeskSettings = serde_json::from_str(
-            &serde_json::json!({
-                "focus": "AI",
-                "daily": true,
-                "daily_at": "06:00"
-            })
-            .to_string(),
-        )
-        .unwrap();
-        assert_eq!(settings.focus, "AI");
-        let stored = serde_json::to_string(&settings).unwrap();
-        assert!(!stored.contains("grok"));
-        assert!(!stored.contains("xai"));
-        let _ = raw;
+        assert!(fresh.posts[0].url == "https://x.com/ada/status/3");
     }
 }

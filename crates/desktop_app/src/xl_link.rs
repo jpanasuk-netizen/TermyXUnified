@@ -5,10 +5,7 @@
 
 use std::sync::Arc;
 
-use gpui_kit::{
-    ClipboardItem, Context, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, div, px, rgb,
-};
+use gpui_kit::{ClipboardItem, Context, IntoElement, ParentElement, Styled, div, px, rgb};
 use termy_x::io::SystemRunner;
 use termy_x::trends_desk::{OpenCliDesk, SourcePost, WINDOW_PAD, parse_status_ref, wrap_token};
 

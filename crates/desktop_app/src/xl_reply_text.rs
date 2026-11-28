@@ -7,12 +7,14 @@
 //! Up/Down/Home/End move over exactly the rows on screen.
 
 use gpui_kit::{
-    Bounds, ContentMask, Context, Font, FontWeight, Hsla, IntoElement, ParentElement, Pixels,
+    AppContext, Bounds, ContentMask, Context, Font, FontWeight, Hsla, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Pixels, SharedString, StatefulInteractiveElement,
     Styled, TextAlign, TextRun, canvas, div, fill, point, px, rgb, size,
 };
 use termy_x::draft_edit::{
-    PaintedLine, ReplyLayout, grapheme_ranges, hard_lines, line_index, wrap_by_width,
+    Motion, PaintedLine, ReplyLayout, grapheme_ranges, hard_lines, line_index, wrap_by_width,
 };
+use termy_x::trends_desk::ReplyPhase;
 
 use crate::trends_desk::TrendsDesk;
 
@@ -62,8 +64,7 @@ fn run(len: usize, font: &Font, color: Hsla) -> Vec<TextRun> {
 }
 
 impl TrendsDesk {
-    /// The wrapped text area. Its height is one row per wrapped line, so the
-    /// pink box grows with the take instead of running past its edge.
+    /// The wrapped text area for the pink reply box.
     pub(crate) fn reply_text_canvas(
         &self,
         text: &str,
@@ -71,7 +72,29 @@ impl TrendsDesk {
         dim: bool,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
-        let rows = self.reply_layout.rows_for(text);
+        self.editor_text_canvas(&self.reply_layout, text, caret, dim, false, cx)
+    }
+
+    /// The wrapped text area for Post Studio's original-post editor.
+    pub(crate) fn studio_body_canvas(
+        &self,
+        text: &str,
+        caret: &termy_x::draft_edit::DraftCaret,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        self.editor_text_canvas(&self.studio.layout, text, caret, false, true, cx)
+    }
+
+    fn editor_text_canvas(
+        &self,
+        current_layout: &ReplyLayout,
+        text: &str,
+        caret: &termy_x::draft_edit::DraftCaret,
+        dim: bool,
+        for_studio: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let rows = current_layout.rows_for(text);
         let len = text.len();
         let snap = ReplySnap {
             text: text.to_string(),
@@ -116,11 +139,13 @@ impl TrendsDesk {
                         let layout = painted.layout;
                         let grew = painted_rows != rows;
                         entity.update(cx, |desk, _cx| {
-                            desk.reply_layout = layout;
+                            if for_studio {
+                                desk.studio.layout = layout;
+                            } else {
+                                desk.reply_layout = layout;
+                            }
                         });
                         if grew {
-                            // The measured wrap needs a different height:
-                            // lay out again on the next frame.
                             let entity = entity.clone();
                             window.on_next_frame(move |_, cx| {
                                 entity.update(cx, |_, cx| cx.notify());
@@ -262,5 +287,104 @@ fn paint_reply(
         quads,
         glyphs,
         clip: bounds,
+    }
+}
+
+pub(crate) fn reply_motion(key: &str, command: bool) -> Option<Motion> {
+    Some(match (key, command) {
+        ("left", false) => Motion::Left,
+        ("right", false) => Motion::Right,
+        ("left", true) => Motion::WordLeft,
+        ("right", true) => Motion::WordRight,
+        ("up", _) => Motion::Up,
+        ("down", _) => Motion::Down,
+        ("home", false) => Motion::Home,
+        ("end", false) => Motion::End,
+        ("home", true) => Motion::DocStart,
+        ("end", true) => Motion::DocEnd,
+        _ => return None,
+    })
+}
+
+/// The bright cyan Post button at the bottom-right of the pink box.
+pub(crate) fn pink_post(
+    label: &'static str,
+    enabled: bool,
+    handle: &str,
+    cx: &mut Context<TrendsDesk>,
+) -> gpui_kit::AnyElement {
+    let handle = handle.trim().trim_start_matches('@');
+    let handle = if handle.is_empty() { "author" } else { handle };
+    let tip: SharedString = format!("Post this text as a reply to @{handle}").into();
+    let mut button = div()
+        .id("desk-pink-post")
+        .flex_shrink_0()
+        .min_w(px(112.0))
+        .h(px(40.0))
+        .px(px(20.0))
+        .rounded(px(10.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(15.0))
+        .font_weight(FontWeight::BOLD)
+        .child(label)
+        .tooltip(move |_, cx| {
+            cx.new(|_| crate::trends_desk::HintView { text: tip.clone() })
+                .into()
+        });
+    if enabled {
+        button = button
+            .bg(rgb(0x00f0ff))
+            .text_color(rgb(0x070b14))
+            .border_2()
+            .border_color(rgb(0xb8fbff))
+            .cursor_pointer()
+            .hover(|style| style.bg(rgb(0x7af6ff)))
+            .active(|style| style.bg(rgb(0x00b8d4)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.post_from_pink_box(cx);
+                }),
+            );
+    } else {
+        button = button
+            .bg(rgb(0x5fb7c2))
+            .text_color(rgb(0x1d3a40))
+            .border_2()
+            .border_color(rgb(0x5fb7c2))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+    }
+    button.into_any_element()
+}
+
+impl TrendsDesk {
+    /// Post what is in the pink box now as the reply to this card's tweet.
+    pub(crate) fn post_from_pink_box(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = self
+            .reply_edit
+            .as_ref()
+            .map(|editor| editor.text.clone())
+            .or_else(|| self.popout.as_ref().map(|pop| pop.draft.clone()))
+        else {
+            return;
+        };
+        let Some(pop) = self.popout.as_mut() else {
+            return;
+        };
+        let phase = self
+            .card_replies
+            .get(&pop.card_id)
+            .cloned()
+            .unwrap_or(ReplyPhase::Editing { text: text.clone() });
+        if !termy_x::trends_desk::pink_post_button(&text, &phase).enabled {
+            return;
+        }
+        pop.draft = text;
+        self.action_note = "Posting…".into();
+        self.send_from_popout(cx);
+        cx.notify();
     }
 }

@@ -3,13 +3,10 @@
 //! Opening a pane and drafting never posts. Send stays on the compose card.
 
 use std::io::{Read, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Command};
 use std::sync::{Arc, Mutex};
 
-use gpui_kit::{
-    Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px, rgb,
-};
+use gpui_kit::{Context, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div, px, rgb};
 use termy_x::io::Http;
 
 use crate::trends_desk::TrendsDesk;

@@ -73,6 +73,21 @@ impl TrendsDesk {
         }
         tools = tools.child(self.hook_cycle_chip(cx));
         tools = tools.child(self.format_cycle_chip(cx));
+        tools = tools.child(box_button("desk-spin-post", "Spin → Post", cx, |this, cx| {
+            let Some(id) = this.popout.as_ref().map(|pop| pop.card_id.clone()) else {
+                return;
+            };
+            let seed = this
+                .reply_edit
+                .as_ref()
+                .map(|editor| editor.text.clone())
+                .or_else(|| this.popout.as_ref().map(|pop| pop.draft.clone()))
+                .unwrap_or_default();
+            let post = this.all_posts().find(|post| post.id == id).cloned();
+            if let Some(post) = post {
+                this.open_studio_from_post(&post, false, &seed, cx);
+            }
+        }));
         if status.contains("Vyce direct") {
             tools = tools.child(box_button(
                 "desk-vyce-direct",
@@ -207,7 +222,9 @@ impl TrendsDesk {
             .gap(px(10.0))
             .child(left);
         if post.visible {
-            bottom = bottom.child(pink_post(post.label, post.enabled, handle, cx));
+            bottom = bottom.child(crate::xl_reply_text::pink_post(
+                post.label, post.enabled, handle, cx,
+            ));
         }
 
         let box_el = div()
@@ -470,7 +487,7 @@ impl TrendsDesk {
             editor.backspace();
         } else if key == "delete" {
             editor.delete();
-        } else if let Some(motion) = reply_motion(key, command) {
+        } else if let Some(motion) = crate::xl_reply_text::reply_motion(key, command) {
             // Soft-wrapped rows as painted, so Up/Down/Home/End follow
             // what is on screen.
             let lines = self.reply_layout.lines_for(&editor.text);
@@ -718,26 +735,29 @@ impl TrendsDesk {
         .detach();
     }
 
-    pub(crate) fn open_inline_for(&mut self, id: String, cx: &mut Context<Self>) {
-        let existing = self
-            .takes
-            .get(&id)
+    fn existing_draft_text(&self, id: &str) -> String {
+        self.takes
+            .get(id)
             .map(|take| take.text.clone())
             .filter(|text| !termy_x::trends_desk::reply_needs_a_take(text))
             .or_else(|| {
                 self.pack
                     .current_takes
-                    .get(&id)
+                    .get(id)
                     .map(|take| take.text.clone())
                     .filter(|text| !termy_x::trends_desk::reply_needs_a_take(text))
             })
             .or_else(|| {
                 self.card_replies
-                    .get(&id)
+                    .get(id)
                     .map(|phase| phase.text().to_string())
                     .filter(|text| !termy_x::trends_desk::reply_needs_a_take(text))
             })
-            .unwrap_or_default();
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn open_inline_for(&mut self, id: String, cx: &mut Context<Self>) {
+        let existing = self.existing_draft_text(&id);
         if termy_x::trends_desk::reply_needs_a_take(&existing) {
             self.draft_take_for(id, cx);
         } else {
@@ -745,6 +765,19 @@ impl TrendsDesk {
             self.action_note = "Draft is open in the card.".into();
             cx.notify();
         }
+    }
+
+    /// Open an existing draft without triggering an AI regeneration, or open
+    /// the inline box empty so the user can type manually or pick a tone.
+    pub(crate) fn open_inline_or_empty(&mut self, id: String, cx: &mut Context<Self>) {
+        let existing = self.existing_draft_text(&id);
+        self.show_inline_editor(&id, &existing);
+        self.action_note = if existing.trim().is_empty() {
+            "Reply box is open — type or click Draft take / a tone.".into()
+        } else {
+            "Editing existing draft (not overwritten).".into()
+        };
+        cx.notify();
     }
 
     pub(crate) fn spawn_one_take(
@@ -839,13 +872,9 @@ impl TrendsDesk {
                 let http = termy_x::io::UreqHttp::with_timeout(limit);
                 let job = format!("steer-{}", post.id);
                 let analysis = termy_x::trends_desk::steer_post(&post, |prompt| {
-                    match termy_x::trends_desk::run_grok_prompt(prompt, &job) {
-                        Ok(text) if !text.trim().is_empty() => Ok(text),
-                        grok_err => {
-                            termy_x::trends_desk::hermes_plain_prompt(&config, &http, prompt)
-                                .or(grok_err)
-                        }
-                    }
+                    termy_x::trends_desk::run_plain_prompt_with_provider(
+                        provider, &config, &http, prompt, &job,
+                    )
                 });
                 if let Some(line) = analysis
                     .as_ref()
@@ -1427,110 +1456,5 @@ fn model_ids(http: &termy_x::io::UreqHttp, base: &str, key: &str) -> Vec<String>
     match http.request(request) {
         Ok(body) => termy_x::trends_desk::models_from_openai(&body),
         Err(_) => Vec::new(),
-    }
-}
-
-/// Pink-box keys that only move the caret. Ctrl/Cmd jumps by word or to the
-/// start/end of the whole reply.
-fn reply_motion(key: &str, command: bool) -> Option<termy_x::draft_edit::Motion> {
-    use termy_x::draft_edit::Motion;
-    Some(match (key, command) {
-        ("left", false) => Motion::Left,
-        ("right", false) => Motion::Right,
-        ("left", true) => Motion::WordLeft,
-        ("right", true) => Motion::WordRight,
-        ("up", _) => Motion::Up,
-        ("down", _) => Motion::Down,
-        ("home", false) => Motion::Home,
-        ("end", false) => Motion::End,
-        ("home", true) => Motion::DocStart,
-        ("end", true) => Motion::DocEnd,
-        _ => return None,
-    })
-}
-
-/// The bright cyan Post button at the bottom-right of the pink box. It posts
-/// the box's current text as the reply through the existing OpenCLI path,
-/// only on a click, and only when enabled.
-fn pink_post(
-    label: &'static str,
-    enabled: bool,
-    handle: &str,
-    cx: &mut Context<TrendsDesk>,
-) -> gpui_kit::AnyElement {
-    let handle = handle.trim().trim_start_matches('@');
-    let handle = if handle.is_empty() { "author" } else { handle };
-    let tip: SharedString = format!("Post this text as a reply to @{handle}").into();
-    let mut button = div()
-        .id("desk-pink-post")
-        .flex_shrink_0()
-        .min_w(px(112.0))
-        .h(px(40.0))
-        .px(px(20.0))
-        .rounded(px(10.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(15.0))
-        .font_weight(gpui_kit::FontWeight::BOLD)
-        .child(label)
-        .tooltip(move |_, cx| {
-            cx.new(|_| crate::trends_desk::HintView { text: tip.clone() })
-                .into()
-        });
-    if enabled {
-        button = button
-            .bg(rgb(0x00f0ff))
-            .text_color(rgb(0x070b14))
-            .border_2()
-            .border_color(rgb(0xb8fbff))
-            .cursor_pointer()
-            .hover(|style| style.bg(rgb(0x7af6ff)))
-            .active(|style| style.bg(rgb(0x00b8d4)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.post_from_pink_box(cx);
-                }),
-            );
-    } else {
-        button = button
-            .bg(rgb(0x5fb7c2))
-            .text_color(rgb(0x1d3a40))
-            .border_2()
-            .border_color(rgb(0x5fb7c2))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-    }
-    button.into_any_element()
-}
-
-impl TrendsDesk {
-    /// Post exactly what is in the pink box now (the edited text), as the
-    /// reply to this card's tweet.
-    pub(crate) fn post_from_pink_box(&mut self, cx: &mut Context<Self>) {
-        let Some(text) = self
-            .reply_edit
-            .as_ref()
-            .map(|editor| editor.text.clone())
-            .or_else(|| self.popout.as_ref().map(|pop| pop.draft.clone()))
-        else {
-            return;
-        };
-        let Some(pop) = self.popout.as_mut() else {
-            return;
-        };
-        let phase = self
-            .card_replies
-            .get(&pop.card_id)
-            .cloned()
-            .unwrap_or(ReplyPhase::Editing { text: text.clone() });
-        if !termy_x::trends_desk::pink_post_button(&text, &phase).enabled {
-            return;
-        }
-        pop.draft = text;
-        self.action_note = "Posting…".into();
-        self.send_from_popout(cx);
-        cx.notify();
     }
 }

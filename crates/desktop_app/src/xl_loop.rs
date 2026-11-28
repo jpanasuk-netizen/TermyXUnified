@@ -29,6 +29,7 @@ pub(crate) struct LoopUi {
     pub(crate) vault: ViralVault,
     pub(crate) playbook: termy_x::trends_desk::PlaybookProgress,
     pub(crate) open_step: Option<u8>,
+    pub(crate) open_all_steps: bool,
     pub(crate) busy: HashSet<String>,
     pub(crate) note: String,
     flags: RefCell<Option<FlagCache>>,
@@ -283,6 +284,16 @@ impl TrendsDesk {
         self.dk.note = self.action_note.clone();
     }
 
+    pub(crate) fn load_starter_map(&mut self) {
+        self.dk.map = termy_x::trends_desk::starter_content_map(&self.settings.focus);
+        self.dk.pick = MapPick {
+            topic: Some(0),
+            sub: Some(0),
+        };
+        self.save_map();
+        self.dk.note = "Loaded starter Content Map! Edit Point A/B, add your own ideas, or click 'Studio →' on any idea to draft a post.".into();
+    }
+
     fn ai_reasons(&mut self, id: String, cx: &mut Context<Self>) {
         if self.dk.busy.contains(&id) {
             return;
@@ -291,21 +302,37 @@ impl TrendsDesk {
             return;
         };
         let prompt = vault_reasons_prompt(entry);
+        let (provider, config) = self.apply_provider_config();
+        let grok_model = termy_x::trends_desk::provider_model(&self.settings.take_provider);
+        let provider_label = termy_x::trends_desk::provider_label(&self.settings.take_provider);
         self.dk.busy.insert(id.clone());
-        self.dk.note = "Asking Grok for reasons…".into();
+        self.dk.note = format!("Asking {provider_label} why this post worked…");
         cx.spawn(async move |this, cx| {
             let job = format!("vault-{id}");
             let result = cx
                 .background_executor()
-                .spawn(async move { termy_x::trends_desk::run_grok_prompt(&prompt, &job) })
+                .spawn(async move {
+                    let _model = termy_x::trends_desk::bind_grok_model(grok_model);
+                    let limit = if provider == termy_x::trends_desk::TakeProvider::Grok {
+                        termy_x::trends_desk::GROK_TAKE_TIMEOUT
+                    } else {
+                        termy_x::trends_desk::HERMES_TAKE_TIMEOUT
+                    };
+                    let http = termy_x::io::UreqHttp::with_timeout(limit);
+                    termy_x::trends_desk::run_plain_prompt_with_provider(
+                        provider, &config, &http, &prompt, &job,
+                    )
+                })
                 .await;
             let _ = this.update(cx, |desk, cx| {
                 desk.dk.busy.remove(&id);
                 match result.and_then(|text| parse_ai_reasons(&text)) {
                     Ok(reasons) => {
-                        desk.dk.vault.set_reasons(&id, reasons, "AI · Grok CLI");
+                        desk.dk
+                            .vault
+                            .set_reasons(&id, reasons, &format!("AI · {provider_label}"));
                         desk.save_vault_file();
-                        desk.dk.note = "Grok wrote the reasons. Saved.".into();
+                        desk.dk.note = format!("{provider_label} analyzed this winner. Saved.");
                     }
                     Err(error) => {
                         desk.dk.note = format!(
