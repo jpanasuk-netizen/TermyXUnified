@@ -12,10 +12,9 @@ use gpui_kit::{
 use termy_x::draft_edit::{Motion, ReplyEditor, ReplyLayout};
 use termy_x::trends_desk::{
     PostMethod, SourcePost, StudioQuality, StudioRequest, Surface, TakeProvider, VaultEntry,
-    analyze_post_quality, cycle_format_id, cycle_hook_id, detect_opencli_handle, format_by_id,
-    format_row_label, hook_by_id, hook_row_label, parse_studio_variants, post_tweet_opencli,
-    run_plain_prompt_with_provider, split_thread_parts, studio_hooks_pack_prompt,
-    studio_post_prompt, studio_sharpen_prompt, studio_summary_format_tip, within_termy_x_config,
+    analyze_post_quality, cycle_hook_id, detect_opencli_handle, hook_by_id, hook_row_label,
+    parse_studio_variants, post_tweet_opencli, run_plain_prompt_with_provider, split_thread_parts,
+    studio_hooks_pack_prompt, studio_post_prompt, studio_sharpen_prompt, within_termy_x_config,
 };
 
 use super::design::*;
@@ -38,7 +37,6 @@ pub(crate) struct StudioUi {
     pub(crate) method: PostMethod,
     pub(crate) tone: String,
     pub(crate) hook_id: Option<u8>,
-    pub(crate) format_id: Option<u8>,
     pub(crate) editor: ReplyEditor,
     pub(crate) layout: ReplyLayout,
     pub(crate) dragging: bool,
@@ -65,7 +63,6 @@ impl Default for StudioUi {
             method: PostMethod::Auto,
             tone: "Smart".into(),
             hook_id: None,
-            format_id: None,
             editor: ReplyEditor::new(""),
             layout: ReplyLayout::default(),
             dragging: false,
@@ -127,25 +124,7 @@ impl TrendsDesk {
     ) -> (termy_x::trends_desk::TakeProvider, termy_x::XConfig) {
         let saved = &self.settings.take_provider;
         let provider = termy_x::trends_desk::provider_kind(saved);
-        let mut config = self.config.clone();
-        if provider == TakeProvider::Hermes {
-            config.hermes_model = termy_x::trends_desk::HERMES_MODEL.to_string();
-            config.hermes_api_key =
-                termy_x::trends_desk::hermes_key_resolved(&config.hermes_api_key);
-        }
-        if provider == TakeProvider::Vyce
-            && let Some(model) = termy_x::trends_desk::provider_model(saved)
-        {
-            config.ai_model = model;
-            config.ai_explicit = true;
-        }
-        if provider == TakeProvider::Custom {
-            config.ai_base_url = self.settings.custom_base.clone();
-            config.ai_model = self.settings.custom_model.clone();
-            config.ai_key_env = self.settings.custom_key_env.clone();
-            config.ai_api_key.clear();
-        }
-        (provider, config)
+        (provider, self.config.clone())
     }
 
     pub(crate) fn studio_request(&self) -> StudioRequest {
@@ -159,7 +138,6 @@ impl TrendsDesk {
             method: Some(self.studio.method),
             tone: self.studio.tone.clone(),
             hook_id: self.studio.hook_id,
-            format_id: self.studio.format_id,
             focus: self.settings.focus.clone(),
             reply_as: self.settings.reply_as.clone(),
             quote_url: self.studio.quote_url.clone(),
@@ -649,24 +627,6 @@ impl TrendsDesk {
         }
         tone_row = tone_row
             .child(button(
-                "studio-format-prev",
-                "‹",
-                false,
-                cx.listener(|this, _, _, cx| {
-                    this.studio.format_id = cycle_format_id(this.studio.format_id, -1);
-                    cx.notify();
-                }),
-            ))
-            .child(button(
-                "studio-format-next",
-                format_row_label(s.format_id),
-                s.format_id.is_some(),
-                cx.listener(|this, _, _, cx| {
-                    this.studio.format_id = cycle_format_id(this.studio.format_id, 1);
-                    cx.notify();
-                }),
-            ))
-            .child(button(
                 "studio-hook-prev",
                 "‹",
                 false,
@@ -1129,9 +1089,8 @@ impl TrendsDesk {
                             .text_color(rgb(TX_SECONDARY))
                             .whitespace_normal()
                             .child(format!(
-                                "{}  |  {}",
-                                s.method.short_help(),
-                                studio_summary_format_tip(s.format_id)
+                                "{}",
+                                s.method.short_help()
                             )),
                     )
                     .child(tone_row)
@@ -1144,17 +1103,6 @@ impl TrendsDesk {
                                     .text_color(rgb(AC_GOLD))
                                     .whitespace_normal()
                                     .child(format!("Hook #{:02} ({}) template: {}", h.id, h.name, h.template))
-                            }),
-                    )
-                    .children(
-                        s.format_id
-                            .and_then(format_by_id)
-                            .map(|f| {
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(rgb(AC_CYAN))
-                                    .whitespace_normal()
-                                    .child(format!("Wiz Format #{:02} ({}): {}", f.id, f.name, f.shape))
                             }),
                     )
                     .child(gen_row),

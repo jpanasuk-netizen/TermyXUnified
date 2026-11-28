@@ -72,7 +72,6 @@ impl TrendsDesk {
             tools = tools.child(variant_chip(panel_tone_name(tone), index, cx));
         }
         tools = tools.child(self.hook_cycle_chip(cx));
-        tools = tools.child(self.format_cycle_chip(cx));
         tools = tools.child(box_button("desk-spin-post", "Spin → Post", cx, |this, cx| {
             let Some(id) = this.popout.as_ref().map(|pop| pop.card_id.clone()) else {
                 return;
@@ -88,14 +87,6 @@ impl TrendsDesk {
                 this.open_studio_from_post(&post, false, &seed, cx);
             }
         }));
-        if status.contains("Vyce direct") {
-            tools = tools.child(box_button(
-                "desk-vyce-direct",
-                "Vyce direct",
-                cx,
-                |this, cx| this.choose_provider("vyce", cx),
-            ));
-        }
         if status.contains("pick another provider") {
             tools = tools.child(box_button("desk-switch-grok", "Grok", cx, |this, cx| {
                 this.choose_provider("grok", cx);
@@ -248,60 +239,15 @@ impl TrendsDesk {
     }
 
     pub(crate) fn load_provider_models(&mut self, cx: &mut Context<Self>) {
-        let (hermes, hermes_key, custom) = self.provider_probe();
-        cx.spawn(async move |this, cx| {
-            let http = termy_x::io::UreqHttp::with_timeout(std::time::Duration::from_secs(5));
-            let hermes_models = model_ids(&http, &hermes, &hermes_key);
-            let custom_models = if custom.trim().is_empty() {
-                Vec::new()
-            } else {
-                model_ids(&http, &custom, "")
-            };
-            let vyce_key = std::env::var("VYCE_API_KEY").unwrap_or_default();
-            let vyce_models = if vyce_key.is_empty() {
-                Vec::new()
-            } else {
-                model_ids(&http, termy_x::trends_desk::VYCE_DIRECT_BASE, &vyce_key)
-            };
-            let grok_models = termy_x::trends_desk::refresh_grok_models(
-                &termy_x::trends_desk::termy_xl_data_root(),
-            );
-            let menu = termy_x::trends_desk::menu_with_models(
-                &hermes_models,
-                &vyce_models,
-                &custom_models,
-            );
-            let mut extras: Vec<_> = menu
-                .into_iter()
-                .filter(|(id, _)| id.contains(':'))
-                .collect();
-            for model in grok_models {
-                let id = format!("grok:{}", model.id);
-                let label = if model.is_default {
-                    format!("Grok · {} (default)", model.id)
-                } else {
-                    format!("Grok · {}", model.id)
-                };
-                if !extras.iter().any(|(have, _)| have == &id) {
-                    extras.push((id, label));
-                }
-            }
-            let _ = this.update(cx, |desk, cx| {
-                desk.extra_models = extras;
-                cx.notify();
-            });
-        })
-        .detach();
+        // The model list is the four CLI providers (Agy, Muse, Grok, cmcd);
+        // there is no API model list to fetch anymore.
+        let _ = cx;
+        self.extra_models.clear();
     }
 
     pub(crate) fn provider_dropdown(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let current = termy_x::trends_desk::provider_label(&self.settings.take_provider);
-        let mut menu = termy_x::trends_desk::base_provider_menu();
-        for extra in &self.extra_models {
-            if !menu.iter().any(|(id, _)| id == &extra.0) {
-                menu.push(extra.clone());
-            }
-        }
+        let menu = termy_x::trends_desk::base_provider_menu();
         let open = self.provider_menu;
         let verify_ok = self.verify_ok;
         let verify_line = self.verify_line.clone();
@@ -657,48 +603,21 @@ impl TrendsDesk {
         let saved = self.settings.take_provider.clone();
         let kind = termy_x::trends_desk::provider_kind(&saved);
         let label = termy_x::trends_desk::provider_label(&saved);
-        let (hermes, hermes_key, custom) = self.provider_probe();
-        let model = termy_x::trends_desk::provider_model(&saved)
-            .unwrap_or_else(|| termy_x::trends_desk::VYCE_MODEL.to_string());
         cx.spawn(async move |this, cx| {
             let started = std::time::Instant::now();
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let limit = if kind == termy_x::trends_desk::TakeProvider::Hermes {
-                        termy_x::trends_desk::HERMES_TAKE_TIMEOUT
+                    let limit = if kind == termy_x::trends_desk::TakeProvider::Grok {
+                        termy_x::trends_desk::GROK_TAKE_TIMEOUT
                     } else {
                         termy_x::trends_desk::PROBE_TIMEOUT
                     };
-                    let http = termy_x::io::UreqHttp::with_timeout(limit);
                     match kind {
-                        termy_x::trends_desk::TakeProvider::Hermes => {
-                            termy_x::trends_desk::probe_openai(
-                                &http,
-                                &hermes,
-                                termy_x::trends_desk::HERMES_MODEL,
-                                &hermes_key,
-                            )
-                            .map(|()| String::new())
-                        }
-                        termy_x::trends_desk::TakeProvider::Vyce => {
-                            let key = std::env::var("VYCE_API_KEY").unwrap_or_default();
-                            termy_x::trends_desk::probe_openai(
-                                &http,
-                                termy_x::trends_desk::VYCE_DIRECT_BASE,
-                                &model,
-                                &key,
-                            )
-                            .map(|()| String::new())
-                        }
-                        termy_x::trends_desk::TakeProvider::Custom => {
-                            termy_x::trends_desk::probe_openai(&http, &custom, &model, "")
-                                .map(|()| String::new())
-                        }
+                        termy_x::trends_desk::TakeProvider::Cmcd => probe_cli("commandcode"),
                         termy_x::trends_desk::TakeProvider::Grok => probe_cli("grok"),
                         termy_x::trends_desk::TakeProvider::Muse => probe_cli("muse"),
-                        termy_x::trends_desk::TakeProvider::Agy => probe_cli("agy"),
-                        _ => Err("that provider is not available".into()),
+                        _ => probe_cli("agy"),
                     }
                 })
                 .await;
@@ -812,26 +731,9 @@ impl TrendsDesk {
         let saved = self.settings.take_provider.clone();
         let provider = termy_x::trends_desk::provider_kind(&saved);
         let mut config = self.config.clone();
-        if provider == TakeProvider::Hermes {
-            config.hermes_model = termy_x::trends_desk::HERMES_MODEL.to_string();
-            config.hermes_api_key =
-                termy_x::trends_desk::hermes_key_resolved(&config.hermes_api_key);
-        }
-        if provider == TakeProvider::Vyce
-            && let Some(model) = termy_x::trends_desk::provider_model(&saved)
-        {
-            config.ai_model = model;
-            config.ai_explicit = true;
-        }
-        if provider == TakeProvider::Custom {
-            config.ai_base_url = self.settings.custom_base.clone();
-            config.ai_model = self.settings.custom_model.clone();
-            config.ai_key_env = self.settings.custom_key_env.clone();
-            config.ai_api_key.clear();
-        }
+
         self.ensure_hook_choice(&id);
         let chosen_hook = self.hook_choice;
-        let chosen_format = self.format_choice;
         let tone = termy_x::trends_desk::panel_tone_name(termy_x::trends_desk::TakeTone::parse(
             &self.pack.tone,
         ))
@@ -864,8 +766,6 @@ impl TrendsDesk {
                 let _model = termy_x::trends_desk::bind_grok_model(grok_model);
                 let limit = if provider == TakeProvider::Grok {
                     termy_x::trends_desk::GROK_TAKE_TIMEOUT
-                } else if provider == TakeProvider::Hermes {
-                    termy_x::trends_desk::HERMES_TAKE_TIMEOUT
                 } else {
                     termy_x::trends_desk::TAKE_TIMEOUT
                 };
@@ -895,18 +795,6 @@ impl TrendsDesk {
                     chosen_hook,
                     &popping_tx,
                 );
-                let preferred_formats = analysis
-                    .as_ref()
-                    .map(|item| item.formats.clone())
-                    .unwrap_or_default();
-                let (_format_guard, format_msg) = termy_x::trends_desk::bind_take_format_for_post(
-                    &tone,
-                    &preferred_formats,
-                    chosen_format,
-                );
-                if let Some(msg) = format_msg {
-                    let _ = popping_tx.send(msg);
-                }
                 let result = if fallback {
                     termy_x::trends_desk::run_take_fallback(
                         provider, &config, &post, &http, &tone, true,
@@ -1436,6 +1324,7 @@ fn stop_probe(pid: u32) {
     }
 }
 
+#[allow(dead_code)]
 fn model_ids(http: &termy_x::io::UreqHttp, base: &str, key: &str) -> Vec<String> {
     let url = format!("{}/models", base.trim().trim_end_matches('/'));
     let request = termy_x::io::HttpRequest {

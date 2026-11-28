@@ -119,16 +119,8 @@ pub fn cli_take_prompt(author: &str, tweet: &str, tone: &str) -> String {
             )
         })
         .unwrap_or_else(|| " ".into());
-    let format = super::formats::active_take_format()
-        .map(|item| {
-            format!(
-                " {} ",
-                super::take_steer::flatten_one_line(&super::formats::reply_format_hint(item))
-            )
-        })
-        .unwrap_or_else(|| " ".into());
     let head = format!(
-        "Tone {tone}. {guide} {}{briefing}{hook}{format}Never invent numbers or fake personal stories. One X reply under 280 characters. Reply text only. No tools. @{author}: ",
+        "Tone {tone}. {guide} {}{briefing}{hook}One X reply under 280 characters. Reply text only. No tools. @{author}: ",
         super::growth::GOLDEN_REPLY_RULES
     );
     let room = CLI_TAKE_PROMPT_MAX.saturating_sub(head.chars().count());
@@ -143,7 +135,7 @@ pub fn cli_take_prompt(author: &str, tweet: &str, tone: &str) -> String {
 }
 
 pub fn next_providers(chosen: TakeProvider) -> Vec<TakeProvider> {
-    [TakeProvider::Hermes, TakeProvider::Muse]
+    [TakeProvider::Agy, TakeProvider::Muse]
         .into_iter()
         .filter(|provider| *provider != chosen)
         .collect()
@@ -219,14 +211,14 @@ mod tests {
         let _hg = super::super::viral_hooks::bind_take_hook(Some(1));
         let prompted = cli_take_prompt("ada", "test claim", "Smart");
         assert!(prompted.contains("Borrow the angle"));
-        assert!(prompted.contains("Never invent numbers"));
+        assert!(prompted.contains("inventing personal backstories or numbers"));
         assert!(!prompted.contains("[starting number]"));
         assert_eq!(
             next_providers(TakeProvider::Grok),
-            vec![TakeProvider::Hermes, TakeProvider::Muse]
+            vec![TakeProvider::Agy, TakeProvider::Muse]
         );
         assert_eq!(
-            next_providers(TakeProvider::Hermes),
+            next_providers(TakeProvider::Agy),
             vec![TakeProvider::Muse]
         );
         assert!(!super::super::domain::DeskSettings::default().auto_fallback);

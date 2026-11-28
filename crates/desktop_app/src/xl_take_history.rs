@@ -128,13 +128,59 @@ impl TrendsDesk {
 }
 
 impl TrendsDesk {
+    /// Hook picker: the recommended hooks, then every hook in the library.
+    /// Picking one binds it and rewrites the take.
     pub(crate) fn hook_cycle_chip(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        button(
+        let open = self.hook_menu;
+        let current = self.hook_choice;
+        let mut column = div().flex().flex_col().gap(px(4.0)).child(button(
             SharedString::from("desk-hook-cycle"),
-            self.hook_button_label(),
-            false,
+            format!("{} ▾", self.hook_button_label()),
+            current.is_some(),
             cx.listener(move |this, _, _, cx| {
-                this.cycle_selected_hook(cx);
+                this.hook_menu = !this.hook_menu;
+                cx.stop_propagation();
+                cx.notify();
+            }),
+        ));
+        if !open {
+            return column.into_any_element();
+        }
+        let picks = self.hook_picks.clone();
+        for id in &picks {
+            let Some(hook) = termy_x::trends_desk::hook_by_id(*id) else {
+                continue;
+            };
+            column = column.child(self.hook_menu_row(hook, true, cx));
+        }
+        let mut all: Vec<&'static termy_x::trends_desk::ViralHook> =
+            termy_x::trends_desk::VIRAL_HOOKS.iter().collect();
+        all.sort_by(|a, b| a.category.cmp(b.category).then(a.id.cmp(&b.id)));
+        for hook in all {
+            if picks.contains(&hook.id) {
+                continue;
+            }
+            column = column.child(self.hook_menu_row(hook, false, cx));
+        }
+        column.into_any_element()
+    }
+
+    fn hook_menu_row(
+        &self,
+        hook: &termy_x::trends_desk::ViralHook,
+        recommended: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let id = hook.id;
+        let active = self.hook_choice == Some(id);
+        let star = if recommended { "★ " } else { "" };
+        button(
+            SharedString::from(format!("desk-hook-pick-{id}")),
+            format!("{star}{:02} · {} · {}", id, hook.name, hook.category),
+            active,
+            cx.listener(move |this, _, _, cx| {
+                this.hook_menu = false;
+                this.choose_hook(id, cx);
                 cx.stop_propagation();
                 cx.notify();
             }),
@@ -142,18 +188,16 @@ impl TrendsDesk {
         .into_any_element()
     }
 
-    pub(crate) fn format_cycle_chip(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        button(
-            SharedString::from("desk-format-cycle"),
-            self.format_button_label(),
-            false,
-            cx.listener(move |this, _, _, cx| {
-                this.cycle_selected_format(cx);
-                cx.stop_propagation();
-                cx.notify();
-            }),
-        )
-        .into_any_element()
+    /// Pick a hook explicitly and rewrite the current take with it.
+    pub(crate) fn choose_hook(&mut self, id: u8, cx: &mut Context<Self>) {
+        if termy_x::trends_desk::hook_by_id(id).is_none() {
+            return;
+        }
+        self.hook_choice = Some(id);
+        if let Some(hook) = termy_x::trends_desk::hook_by_id(id) {
+            self.action_note = format!("Hook {:02} {}: rewriting the take…", hook.id, hook.name);
+        }
+        self.request_another_take(cx);
     }
 
     pub(crate) fn hook_button_label(&self) -> String {
@@ -179,52 +223,6 @@ impl TrendsDesk {
         self.hook_picks_for = post_id.to_string();
         let keep = self.hook_choice.filter(|id| self.hook_picks.contains(id));
         self.hook_choice = keep.or_else(|| self.hook_picks.first().copied());
-        self.ensure_format_choice(post_id);
-    }
-
-    pub(crate) fn format_button_label(&self) -> String {
-        match self
-            .format_choice
-            .and_then(termy_x::trends_desk::format_by_id)
-        {
-            Some(item) => format!("Format {:02} ▸ {}", item.id, item.name),
-            None => "Format ▸".into(),
-        }
-    }
-
-    pub(crate) fn ensure_format_choice(&mut self, post_id: &str) {
-        let preferred = termy_x::trends_desk::cached_analysis(post_id)
-            .map(|analysis| analysis.formats)
-            .unwrap_or_default();
-        let tone = termy_x::trends_desk::panel_tone_name(termy_x::trends_desk::TakeTone::parse(
-            &self.pack.tone,
-        ));
-        self.format_picks = termy_x::trends_desk::recommend_formats(tone, &preferred);
-        self.format_picks_for = post_id.to_string();
-        let keep = self
-            .format_choice
-            .filter(|id| self.format_picks.contains(id));
-        self.format_choice = keep.or_else(|| self.format_picks.first().copied());
-    }
-
-    pub(crate) fn cycle_selected_format(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.popout.as_ref().map(|pop| pop.card_id.clone()) else {
-            self.action_note = "Open a post first.".into();
-            return;
-        };
-        self.ensure_format_choice(&id);
-        self.format_choice =
-            termy_x::trends_desk::next_format_id(self.format_choice, &self.format_picks);
-        if let Some(item) = self
-            .format_choice
-            .and_then(termy_x::trends_desk::format_by_id)
-        {
-            self.action_note = format!(
-                "Format {:02} {}: rewriting the take…",
-                item.id, item.name
-            );
-        }
-        self.request_another_take(cx);
     }
 
     pub(crate) fn cycle_selected_hook(&mut self, cx: &mut Context<Self>) {
@@ -245,12 +243,6 @@ impl TrendsDesk {
             self.hook_choice = Some(choice);
             self.hook_picks = picks;
             self.hook_picks_for = card_id;
-            return;
-        }
-        if let Some((choice, picks)) = termy_x::trends_desk::parse_format_picks_msg(&msg) {
-            self.format_choice = Some(choice);
-            self.format_picks = picks;
-            self.format_picks_for = card_id;
             return;
         }
         if msg.starts_with("Why it's popping:") {

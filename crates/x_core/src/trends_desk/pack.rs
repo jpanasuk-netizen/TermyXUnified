@@ -199,6 +199,7 @@ pub fn provider_drafts(
         | TakeProvider::Vyce
         | TakeProvider::Muse
         | TakeProvider::Agy
+        | TakeProvider::Cmcd
         | TakeProvider::Custom => Err("model reply required".into()),
         TakeProvider::Treg => {
             let draft = treg?;

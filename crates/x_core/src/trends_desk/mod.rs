@@ -14,7 +14,6 @@ pub mod db;
 mod desk_cmd;
 mod domain;
 mod fetch;
-mod formats;
 mod grok_take;
 mod growth;
 mod hermes_draft;
@@ -168,12 +167,6 @@ pub use takes::{
 pub use brand_playbook::{
     BRAND_PLAYBOOK, PLAYBOOK_FILE, PlaybookProgress, PlaybookStep, load_playbook, playbook_file,
     playbook_status_line, save_playbook,
-};
-pub use formats::{
-    CONTENT_FORMATS, ContentFormat, FormatGuard, active_take_format, bind_take_format,
-    bind_take_format_for_post, format_by_id, format_catalog_brief, format_picks_msg,
-    format_prompt_line, next_format_id, parse_format_ids, parse_format_picks_msg,
-    recommend_formats, reply_format_hint,
 };
 pub use post_studio::*;
 pub use viral_hooks::{

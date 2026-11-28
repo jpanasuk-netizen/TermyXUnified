@@ -699,6 +699,7 @@ pub enum TakeProvider {
     Vyce,
     Muse,
     Agy,
+    Cmcd,
     Custom,
 }
 
@@ -711,6 +712,7 @@ impl TakeProvider {
             "vyce" | "vyce-direct" => Self::Vyce,
             "muse" => Self::Muse,
             "agy" | "antigravity" => Self::Agy,
+            "cmcd" | "commandcode" | "command-code" => Self::Cmcd,
             "custom" => Self::Custom,
             _ => Self::Free,
         }
@@ -720,12 +722,11 @@ impl TakeProvider {
         match self {
             Self::Treg => "Provider · Treg",
             Self::Free => "Provider · Free",
-            Self::Hermes => "Hermes · Vyce glm-5.3-flash",
             Self::Grok => "Provider · Grok",
-            Self::Vyce => "Vyce · glm-5.3-flash",
             Self::Muse => "Provider · Muse",
-            Self::Agy => "Provider · Agy",
-            Self::Custom => "Provider · Custom",
+            // Vyce and Hermes were retired from the picker; they read as Agy.
+            Self::Cmcd => "Provider · cmcd",
+            _ => "Provider · Agy",
         }
     }
 
@@ -738,6 +739,7 @@ impl TakeProvider {
             Self::Vyce => "vyce",
             Self::Muse => "muse",
             Self::Agy => "agy",
+            Self::Cmcd => "cmcd",
             Self::Custom => "custom",
         }
     }
@@ -939,7 +941,7 @@ pub fn draft_take(
         TakeProvider::Hermes | TakeProvider::Vyce | TakeProvider::Custom => {
             Ok(super::hermes_draft::hermes_take(config, http, post))
         }
-        TakeProvider::Muse | TakeProvider::Agy => Ok(TakeDraft {
+        TakeProvider::Muse | TakeProvider::Agy | TakeProvider::Cmcd => Ok(TakeDraft {
             text: String::new(),
             source: "offline",
             note: format!(

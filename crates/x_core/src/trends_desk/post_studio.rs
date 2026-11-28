@@ -3,14 +3,12 @@
 
 use super::char_count;
 use super::dankoe::{ContentMap, HookCheck, MapSubtopic, MapTopic, hook_check};
-use super::formats::{ContentFormat, format_by_id};
 use super::growth::{SHORT_POST_WORDS, invites_an_answer, word_count};
 use super::viral_hooks::{VIRAL_HOOKS, ViralHook, hook_by_id, match_opening_hook};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PostMethod {
     Auto,
-    WizFormat,
     DanKoe,
     Contrarian,
     ShortOpener,
@@ -20,9 +18,8 @@ pub enum PostMethod {
 }
 
 impl PostMethod {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 7] = [
         Self::Auto,
-        Self::WizFormat,
         Self::DanKoe,
         Self::Contrarian,
         Self::ShortOpener,
@@ -34,7 +31,6 @@ impl PostMethod {
     pub fn id(self) -> &'static str {
         match self {
             Self::Auto => "auto",
-            Self::WizFormat => "wiz",
             Self::DanKoe => "dankoe",
             Self::Contrarian => "contrarian",
             Self::ShortOpener => "short",
@@ -54,7 +50,6 @@ impl PostMethod {
     pub fn label(self) -> &'static str {
         match self {
             Self::Auto => "Best Mix",
-            Self::WizFormat => "Wiz Format",
             Self::DanKoe => "Dan Koe 6-Part",
             Self::Contrarian => "Contrarian Truth",
             Self::ShortOpener => "<15w Question",
@@ -67,7 +62,6 @@ impl PostMethod {
     pub fn short_help(self) -> &'static str {
         match self {
             Self::Auto => "Combines your Content Map audience + strong opening hook + scannable lines.",
-            Self::WizFormat => "Structures the post using your picked Wiz proven content format.",
             Self::DanKoe => "Problem or desire opener, curiosity gap, contrast flip, crisp promise, short lines.",
             Self::Contrarian => "1 sharp belief most people get wrong + concrete reasoning anyone can test.",
             Self::ShortOpener => "Smidstrup style: under 15 words or a punchy question that sparks real replies.",
@@ -93,7 +87,6 @@ pub struct StudioRequest {
     pub method: Option<PostMethod>,
     pub tone: String,
     pub hook_id: Option<u8>,
-    pub format_id: Option<u8>,
     pub focus: String,
     pub reply_as: String,
     pub quote_url: String,
@@ -103,27 +96,6 @@ fn push_line(out: &mut Vec<String>, label: &str, value: &str) {
     let trimmed = value.trim();
     if !trimmed.is_empty() {
         out.push(format!("{label}: {trimmed}"));
-    }
-}
-
-fn format_guide(method: PostMethod, format_id: Option<u8>) -> Option<String> {
-    let picked = format_id.and_then(format_by_id);
-    match (method, picked) {
-        (PostMethod::WizFormat, Some(item)) => Some(format!(
-            "Follow Wiz Format {:02} ({}) closely: {}",
-            item.id, item.name, item.shape
-        )),
-        (_, Some(item)) => Some(format!(
-            "Package using Format {:02} ({}): {}",
-            item.id, item.name, item.shape
-        )),
-        (PostMethod::WizFormat, None) => format_by_id(9).map(|item| {
-            format!(
-                "Package as a punchy high-conviction format ({}): {}",
-                item.name, item.shape
-            )
-        }),
-        _ => None,
     }
 }
 
@@ -139,9 +111,6 @@ fn method_rules(method: PostMethod, is_quote: bool) -> &'static str {
     match method {
         PostMethod::Auto => {
             "Use Dan Koe's packaging: open with a sharp tension/curiosity/desire line, deliver 1 clear insight in short mobile-friendly lines, end memorably."
-        }
-        PostMethod::WizFormat => {
-            "Use crisp scannable structure, concrete words, no fluff, and zero cliché hashtags."
         }
         PostMethod::DanKoe => {
             "Score 6/6 on Dan Koe's Hook Check: surface a real problem or desire in line 1, open a curiosity gap, include contrast (what most do vs what works), concrete specifics, clear value, and short 1-sentence paragraphs."
@@ -170,9 +139,6 @@ fn method_rules(method: PostMethod, is_quote: bool) -> &'static str {
             match method {
                 PostMethod::Auto => {
                     "Use Dan Koe packaging: open with tension/curiosity/desire in line 1, give 1 concrete insight in short scannable lines, end crisply."
-                }
-                PostMethod::WizFormat => {
-                    "Use crisp scannable lines, concrete wording, and zero hashtag spam."
                 }
                 PostMethod::DanKoe => {
                     "Hit all 6 Dan Koe hook signals: problem/desire opener, curiosity gap, contrast flip, specific detail, clear promise, short readable lines."
@@ -229,9 +195,6 @@ pub fn studio_post_prompt(req: &StudioRequest) -> String {
     push_line(&mut context, "Core idea", &req.idea);
     push_line(&mut context, "User notes / source post", &req.notes);
     push_line(&mut context, "Quoted URL", &req.quote_url);
-    if let Some(fg) = format_guide(method, req.format_id) {
-        context.push(fg);
-    }
     if let Some(hg) = hook_guide(req.hook_id) {
         context.push(hg);
     }
@@ -574,35 +537,6 @@ pub fn cycle_hook_id(current: Option<u8>, delta: i32) -> Option<u8> {
     }
 }
 
-pub fn cycle_format_id(current: Option<u8>, delta: i32) -> Option<u8> {
-    let ids: Vec<u8> = super::formats::CONTENT_FORMATS.iter().map(|f| f.id).collect();
-    match current {
-        None => {
-            if delta >= 0 {
-                ids.first().copied()
-            } else {
-                ids.last().copied()
-            }
-        }
-        Some(id) => {
-            let pos = ids.iter().position(|x| *x == id)?;
-            let next = pos as isize + delta as isize;
-            if next < 0 || next >= ids.len() as isize {
-                None
-            } else {
-                Some(ids[next as usize])
-            }
-        }
-    }
-}
-
-pub fn format_row_label(id: Option<u8>) -> String {
-    match id.and_then(format_by_id) {
-        Some(item) => format!("Format {:02}: {}", item.id, item.name),
-        None => "Format: Auto".into(),
-    }
-}
-
 pub fn hook_row_label(id: Option<u8>) -> String {
     match id.and_then(hook_by_id) {
         Some(hook) => format!("Hook {:02}: {}", hook.id, hook.name),
@@ -618,60 +552,22 @@ pub fn run_plain_prompt_with_provider(
     job_id: &str,
 ) -> Result<String, String> {
     let choice = match provider {
-        super::TakeProvider::Free => super::TakeProvider::Hermes,
+        super::TakeProvider::Hermes
+        | super::TakeProvider::Free
+        | super::TakeProvider::Vyce
+        | super::TakeProvider::Custom
+        | super::TakeProvider::Treg => super::TakeProvider::Agy,
         other => other,
     };
-    match choice {
-        super::TakeProvider::Grok => super::grok_take::run_grok_prompt(prompt, job_id),
-        super::TakeProvider::Agy => super::takes::run_agy_prompt(prompt),
-        super::TakeProvider::Muse => super::takes::run_muse_prompt(prompt),
-        super::TakeProvider::Hermes | super::TakeProvider::Free => {
-            let mut cfg = config.clone();
-            if cfg.hermes_base_url.trim().is_empty() {
-                cfg.hermes_base_url = super::agents::HERMES_BASE.to_string();
-            }
-            super::hermes_draft::hermes_plain_prompt(&cfg, http, prompt)
-        }
-        super::TakeProvider::Vyce | super::TakeProvider::Custom => {
-            let (env_text, yaml_text, process, user) = super::takes::load_env_sources();
-            let process_ref: Vec<(&str, &str)> =
-                process.iter().map(|(k, v)| (*k, v.as_str())).collect();
-            let user_ref: Vec<(&str, &str)> =
-                user.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-            let sources = super::takes::TakeSources {
-                env_text: &env_text,
-                yaml_text: &yaml_text,
-                process: &process_ref,
-                user: &user_ref,
-            };
-            let auth = match choice {
-                super::TakeProvider::Vyce => {
-                    let mut auth = super::agents::vyce_direct_auth(
-                        sources.env_text,
-                        sources.yaml_text,
-                        sources.process,
-                        sources.user,
-                    );
-                    if config.ai_explicit && !config.ai_model.trim().is_empty() {
-                        auth.model = config.ai_model.trim().to_string();
-                    }
-                    auth
-                }
-                _ => super::takes::custom_auth_from(config, &sources),
-            };
-            super::agents::vyce_complete(&auth, http, prompt)
-        }
-        super::TakeProvider::Treg => Err(
-            "Treg only writes replies. Pick Hermes, Grok, Agy, Muse, Vyce, or Custom in Settings."
-                .into(),
-        ),
+    if provider == super::TakeProvider::Treg {
+        return Err("Treg only writes replies. Pick Agy, Muse, Grok, or cmcd in Settings.".into());
     }
-}
-
-pub fn studio_summary_format_tip(id: Option<u8>) -> String {
-    id.and_then(format_by_id)
-        .map(|f: &ContentFormat| format!("{}: {}", f.name, f.shape))
-        .unwrap_or_else(|| "Auto-selects the sharpest structure for your goal.".into())
+    match choice {
+        super::TakeProvider::Muse => super::takes::run_muse_prompt(prompt),
+        super::TakeProvider::Grok => super::grok_take::run_grok_prompt(prompt, job_id),
+        super::TakeProvider::Cmcd => super::takes::run_cmcd_prompt(prompt),
+        _ => super::takes::run_agy_prompt(prompt),
+    }
 }
 
 #[cfg(test)]
@@ -690,7 +586,6 @@ mod tests {
             method: Some(PostMethod::DanKoe),
             tone: "Spicy".into(),
             hook_id: Some(6),
-            format_id: Some(9),
             focus: "AI".into(),
             reply_as: "Jasper_Black".into(),
             quote_url: "".into(),
@@ -699,7 +594,6 @@ mod tests {
         assert!(prompt.contains("Point A -> Point B"));
         assert!(prompt.contains("AI agents"));
         assert!(prompt.contains("Hook 06"));
-        assert!(prompt.contains("Format 09"));
         assert!(prompt.contains("ZERO invented metrics"));
     }
 

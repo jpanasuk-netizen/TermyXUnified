@@ -232,8 +232,7 @@ fn click_selects_one_card_and_reply_stays_a_draft_until_send() {
     assert_ne!(first, second);
     assert!(selection_after_empty().is_none());
     assert_eq!(selection_colors(true), (SELECT_PINK, SELECT_CYAN));
-    let open = open_editor("55", "Courts are testing models", TakeProvider::Hermes);
-    assert_eq!(open.provider.caption(), "Hermes · Vyce glm-5.3-flash");
+    let open = open_editor("55", "Courts are testing models", TakeProvider::Agy);
     assert_eq!(TakeProvider::parse("grok").caption(), "Provider · Grok");
     assert!(open.open);
     assert_eq!(open.card_id, "55");

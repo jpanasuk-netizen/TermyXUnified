@@ -243,6 +243,7 @@ pub fn migrate_saved_provider(saved: &str) -> &'static str {
         "grok" => "grok",
         "muse" => "muse",
         "agy" | "antigravity" => "agy",
+        "cmcd" | "commandcode" | "command-code" => "cmcd",
         "custom" => "custom",
         "hermes" => "hermes",
         _ => "hermes",
@@ -425,14 +426,16 @@ pub fn canonical_provider(saved: &str) -> String {
 
 pub fn provider_kind(saved: &str) -> super::TakeProvider {
     let id = canonical_provider(saved);
-    let kind = id.split(':').next().unwrap_or("hermes");
+    let kind = id.split(':').next().unwrap_or("agy");
     match kind {
-        "vyce" => super::TakeProvider::Vyce,
+        "cmcd" | "commandcode" => super::TakeProvider::Cmcd,
         "grok" => super::TakeProvider::Grok,
         "muse" => super::TakeProvider::Muse,
         "agy" => super::TakeProvider::Agy,
-        "custom" => super::TakeProvider::Custom,
-        _ => super::TakeProvider::Hermes,
+        // Vyce direct, Hermes and Custom are retired from the picker; saved
+        // rows read as Agy so nothing silently keeps posting through them.
+        "vyce" | "hermes" | "custom" => super::TakeProvider::Agy,
+        _ => super::TakeProvider::Agy,
     }
 }
 
@@ -444,42 +447,20 @@ pub fn provider_model(saved: &str) -> Option<String> {
 }
 
 pub fn provider_label(saved: &str) -> String {
-    let model = provider_model(saved);
     match provider_kind(saved) {
-        super::TakeProvider::Vyce => {
-            format!(
-                "Vyce direct · {}",
-                model.unwrap_or_else(|| super::agents::VYCE_MODEL.to_string())
-            )
-        }
-        super::TakeProvider::Grok => match model {
-            Some(model) => format!("Grok · {model}"),
-            None => "Grok".into(),
-        },
+        super::TakeProvider::Cmcd => "cmcd".into(),
+        super::TakeProvider::Grok => "Grok".into(),
         super::TakeProvider::Muse => "Muse".into(),
-        super::TakeProvider::Agy => "Agy".into(),
-        super::TakeProvider::Custom => {
-            format!("Custom · {}", model.unwrap_or_else(|| "model".into()))
-        }
-        _ => {
-            let model = model.unwrap_or_else(|| super::agents::VYCE_MODEL.to_string());
-            if model == super::agents::VYCE_MODEL {
-                super::agents::HERMES_VYCE_LABEL.to_string()
-            } else {
-                format!("Hermes · {model}")
-            }
-        }
+        _ => "Agy".into(),
     }
 }
 
 pub fn base_provider_menu() -> Vec<(String, String)> {
     vec![
-        ("hermes".into(), provider_label("hermes")),
-        ("vyce".into(), provider_label("vyce")),
-        ("grok".into(), "Grok".into()),
-        ("muse".into(), "Muse".into()),
         ("agy".into(), "Agy".into()),
-        ("custom".into(), "Custom".into()),
+        ("muse".into(), "Muse".into()),
+        ("grok".into(), "Grok".into()),
+        ("cmcd".into(), "cmcd".into()),
     ]
 }
 
@@ -503,23 +484,10 @@ pub fn models_from_openai(body: &str) -> Vec<String> {
     models
 }
 
-pub fn menu_with_models(
-    hermes: &[String],
-    vyce: &[String],
-    custom: &[String],
-) -> Vec<(String, String)> {
-    let mut menu = base_provider_menu();
-    for (kind, models) in [("hermes", hermes), ("vyce", vyce), ("custom", custom)] {
-        for model in models {
-            let id = format!("{kind}:{model}");
-            let label = provider_label(&id);
-            if menu.iter().any(|(_, have)| have == &label) {
-                continue;
-            }
-            menu.push((id, label));
-        }
-    }
-    menu
+pub fn menu_with_models(hermes: &[String], vyce: &[String], _custom: &[String]) -> Vec<(String, String)> {
+    // The model list is the four CLI providers only (Agy, Muse, Grok, cmcd).
+    let _ = (hermes, vyce);
+    base_provider_menu()
 }
 
 /// Official Antigravity headless print mode. The prompt is an argument, not stdin.
@@ -628,6 +596,7 @@ pub fn run_take_chain_with(
         super::TakeProvider::Grok => cli_take("grok", "Grok", post, tone),
         super::TakeProvider::Muse => cli_take("muse", "Muse", post, tone),
         super::TakeProvider::Agy => cli_take("agy", "Agy", post, tone),
+        super::TakeProvider::Cmcd => cli_take("commandcode", "cmcd", post, tone),
         super::TakeProvider::Custom => custom_take(config, post, http, tone, &sources),
     }
 }
@@ -750,6 +719,64 @@ fn failed_take(source: &'static str, note: &str) -> super::TakeDraft {
     }
 }
 
+/// Command Code (`commandcode`) headless print mode.
+pub fn cmcd_print_args(prompt: &str) -> Vec<String> {
+    vec![
+        "-p".into(),
+        prompt.to_string(),
+        "--output-format".into(),
+        "text".into(),
+        "--yolo".into(),
+        "--max-turns".into(),
+        "1".into(),
+    ]
+}
+
+/// `commandcode` prints its answer on stdout; a leading banner line or a JSON
+/// envelope is stripped so only the take text is returned.
+pub fn cmcd_print_text(stdout: &str) -> String {
+    let text = stdout.trim();
+    if text.is_empty() {
+        return String::new();
+    }
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(text) {
+        for key in ["result", "response", "text", "output"] {
+            if let Some(found) = value.get(key).and_then(|item| item.as_str()) {
+                let found = found.trim();
+                if !found.is_empty() {
+                    return found.to_string();
+                }
+            }
+        }
+    }
+    text.lines()
+        .filter(|line| !line.trim_start().starts_with("Update available"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
+}
+
+fn cmcd_headless(program: &str, prompt: &str) -> Result<String, String> {
+    let (stdout, err) = spawn_cli_timeout(
+        program,
+        cmcd_print_args(prompt),
+        "cmcd CLI (commandcode) was not found. Nothing was drafted.".into(),
+        GROK_TAKE_TIMEOUT,
+        "cmcd did not return text within 5 minutes. Nothing was drafted.".into(),
+    )?;
+    let text = cmcd_print_text(&stdout);
+    if !text.is_empty() {
+        return Ok(text);
+    }
+    let err = err.trim();
+    if err.is_empty() {
+        Err("cmcd did not return text. Make sure `commandcode` is signed in.".into())
+    } else {
+        Err(err.to_string())
+    }
+}
+
 fn spawn_cli_timeout(
     program: &str,
     args: Vec<String>,
@@ -801,6 +828,10 @@ pub(super) fn run_agy_prompt(prompt: &str) -> Result<String, String> {
     agy_headless("agy", prompt)
 }
 
+pub(super) fn run_cmcd_prompt(prompt: &str) -> Result<String, String> {
+    cmcd_headless("commandcode", prompt)
+}
+
 pub(super) fn run_muse_prompt(prompt: &str) -> Result<String, String> {
     run_muse_headless("muse", "Muse", prompt)
 }
@@ -815,6 +846,9 @@ pub fn hidden_agent_draft(
         return grok_cli(post, tone);
     }
     let prompt = super::grok_take::cli_take_prompt(&post.author, &post.text, tone);
+    if program == "commandcode" || label == "cmcd" {
+        return cmcd_headless(program, &prompt);
+    }
     if label == "Agy" {
         return agy_headless(program, &prompt);
     }
@@ -1167,12 +1201,13 @@ mod tests {
     }
 
     #[test]
-    fn the_take_chain_tries_vyce_before_hermes_grok_and_treg() {
+    fn the_take_chain_keeps_its_order_and_cmcd_is_selectable() {
         assert_eq!(
             take_chain_order(),
             ["hermes", "vyce", "grok", "muse", "agy", "custom"]
         );
         assert_eq!(migrate_saved_provider("free"), "hermes");
+        assert_eq!(migrate_saved_provider("cmcd"), "cmcd");
         assert!(HERMES_TAKE_TIMEOUT >= std::time::Duration::from_secs(60));
     }
 
@@ -1361,21 +1396,27 @@ mod tests {
             &[],
             &["my-model".into()],
         );
-        assert_eq!(menu[0].1, "Hermes · Vyce glm-5.3-flash");
-        assert!(
-            menu.iter()
-                .any(|(id, label)| id == "hermes:hermes-agent" && label == "Hermes · hermes-agent")
-        );
-        assert!(menu.iter().any(|(id, _)| id == "custom:my-model"));
+        // The menu is the four CLI providers only: Agy, Muse, Grok, cmcd.
         assert_eq!(
-            canonical_provider("hermes:hermes-agent"),
-            "hermes:hermes-agent"
+            menu.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+            vec!["agy", "muse", "grok", "cmcd"]
         );
-        assert_eq!(provider_kind("free"), super::super::TakeProvider::Hermes);
+        assert!(
+            !menu
+                .iter()
+                .any(|(id, label)| id.contains(':') || label.contains("Vyce") || label.contains("Hermes"))
+        );
+        assert_eq!(
+            provider_kind("free"),
+            super::super::TakeProvider::Agy
+        );
+        assert_eq!(provider_kind("vyce"), super::super::TakeProvider::Agy);
+        assert_eq!(provider_kind("cmcd"), super::super::TakeProvider::Cmcd);
+        assert_eq!(provider_label("cmcd"), "cmcd");
         assert_eq!(canonical_provider("grok"), "grok");
         assert_eq!(canonical_provider("grok:grok-3"), "grok:grok-3");
         assert_eq!(provider_model("grok:grok-3").as_deref(), Some("grok-3"));
-        assert_eq!(provider_label("grok:grok-3"), "Grok · grok-3");
+        assert_eq!(provider_label("grok:grok-3"), "Grok");
         assert_eq!(provider_model("grok"), None);
         assert_eq!(provider_kind("Grok"), super::super::TakeProvider::Grok);
         let picked = canonical_provider("grok");

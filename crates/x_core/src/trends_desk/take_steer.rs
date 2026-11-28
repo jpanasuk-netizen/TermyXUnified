@@ -26,7 +26,6 @@ pub struct PostAnalysis {
     pub audience: String,
     pub why_popping: String,
     pub hooks: Vec<u8>,
-    pub formats: Vec<u8>,
 }
 
 impl PostAnalysis {
@@ -57,18 +56,6 @@ impl PostAnalysis {
                 .map(|hook| format!("{:02} {}", hook.id, hook.name))
                 .collect();
             block.push_str(" Preferred hooks: ");
-            block.push_str(&names.join(", "));
-            block.push('.');
-        }
-        if !self.formats.is_empty() {
-            let names: Vec<String> = self
-                .formats
-                .iter()
-                .copied()
-                .filter_map(super::formats::format_by_id)
-                .map(|item| format!("{:02} {}", item.id, item.name))
-                .collect();
-            block.push_str(" Best formats: ");
             block.push_str(&names.join(", "));
             block.push('.');
         }
@@ -158,9 +145,8 @@ pub fn analysis_prompt(post: &SourcePost) -> String {
     let author = post.author.trim().trim_start_matches('@');
     let tweet = flatten_one_line(&post.text);
     format!(
-        "Analyze this X post for a reply writer. Use only what is in the post and the real engagement counts. Do not invent numbers or quote replies you were not given. If reply text is missing, infer the likely argument from the post and mark it inferred. Reply with exactly these labels, one per line, short phrases:\nWHY: why it is popular (engagement drivers)\nTOPIC: the topic\nHOOK: the emotional hook\nTENSION: the controversy or tension\nREPLIES: what replies argue about\nOPEN: the angle nobody has taken yet\nAUDIENCE: who it is for\nPOPPING: one line on why it is popping now\nHOOKS: two or three hook ids from this catalog that best fit the post, like 21, 4, 43\nFORMATS: one to three content-format ids from this catalog that best package a reply to this post, like 9, 10, 3\nHook catalog: {}\nFormat catalog: {}\nAuthor: @{author}\nEngagement (real counts): {} likes, {} reposts, {} replies, {} views\nPost: {tweet}",
+        "Analyze this X post for a reply writer. Use only what is in the post and the real engagement counts. Do not invent numbers or quote replies you were not given. If reply text is missing, infer the likely argument from the post and mark it inferred. Reply with exactly these labels, one per line, short phrases:\nWHY: why it is popular (engagement drivers)\nTOPIC: the topic\nHOOK: the emotional hook\nTENSION: the controversy or tension\nREPLIES: what replies argue about\nOPEN: the angle nobody has taken yet\nAUDIENCE: who it is for\nPOPPING: one line on why it is popping now\nHOOKS: two or three hook ids from this catalog that best fit the post, like 21, 4, 43\nHook catalog: {}\nAuthor: @{author}\nEngagement (real counts): {} likes, {} reposts, {} replies, {} views\nPost: {tweet}",
         super::viral_hooks::hook_catalog_brief(),
-        super::formats::format_catalog_brief(),
         post.likes,
         post.reposts,
         post.replies,
@@ -187,7 +173,6 @@ pub fn parse_analysis(raw: &str) -> Option<PostAnalysis> {
             "AUDIENCE" => analysis.audience = value,
             "POPPING" => analysis.why_popping = value,
             "HOOKS" => analysis.hooks = super::viral_hooks::parse_hook_ids(&value),
-            "FORMATS" => analysis.formats = super::formats::parse_format_ids(&value),
             _ => {}
         }
     }

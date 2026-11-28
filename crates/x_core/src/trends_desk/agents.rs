@@ -279,10 +279,6 @@ pub fn reply_prompt(author: &str, tweet: &str, tone: &str) -> String {
         Some(briefing) => format!("{prompt}\n{briefing}"),
         None => prompt,
     };
-    let prompt = match super::formats::active_take_format() {
-        Some(item) => format!("{prompt}\n{}", super::formats::reply_format_hint(item)),
-        None => prompt,
-    };
     match super::viral_hooks::active_take_hook() {
         Some(hook) => format!(
             "{prompt}\n{}\nNever invent personal metrics or fake stories.",
